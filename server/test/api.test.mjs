@@ -1,0 +1,450 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createApp } from "../app.mjs";
+import { openDatabase } from "../db.mjs";
+import { seedDemoData } from "../seed.mjs";
+
+async function startServer({ seed = true } = {}) {
+  const db = openDatabase(":memory:");
+  if (seed) seedDemoData(db);
+  const server = createApp(db).listen(0, "127.0.0.1");
+  await new Promise((resolve) => server.once("listening", resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+
+  async function request(method, path, { body, token, raw } = {}) {
+    const headers = {};
+    if (body !== undefined || raw !== undefined) headers["content-type"] = "application/json";
+    if (token) headers.authorization = `Bearer ${token}`;
+    const response = await fetch(`${base}${path}`, {
+      method,
+      headers,
+      body: raw ?? (body === undefined ? undefined : JSON.stringify(body)),
+    });
+    const text = await response.text();
+    return {
+      status: response.status,
+      body: text ? JSON.parse(text) : null,
+      headers: response.headers,
+    };
+  }
+
+  return { db, base, request, close: () => new Promise((resolve) => server.close(resolve)) };
+}
+
+async function login(request, login, password = "123456") {
+  const response = await request("POST", "/api/auth/login", { body: { login, password } });
+  assert.equal(response.status, 200, JSON.stringify(response.body));
+  return response.body;
+}
+
+function gigPayload(overrides = {}) {
+  return {
+    title: "Разборка витрины после выставки",
+    pay: 1800,
+    payType: "task",
+    format: "offline",
+    place: "Красная Пресня",
+    city: "Москва",
+    dayOffset: 2,
+    start: "10:00",
+    end: "14:00",
+    schedule: "Вторник, 10:00–14:00, вход со двора",
+    summary: "Четыре часа на разборку витрины и упаковку образцов",
+    description:
+      "Разбираем витрину после выставки: складываем образцы в коробки, снимаем полки, упаковываем хрупкое в плёнку. Инвентарь и перчатки на месте, работаем вдвоём с менеджером.",
+    requirements: ["18 лет", "Аккуратность"],
+    tags: ["Разовые задачи", "Без опыта"],
+    contactPhone: "+7 495 000-00-00",
+    ...overrides,
+  };
+}
+
+test("healthz отвечает и база на месте", async () => {
+  const { request, close } = await startServer();
+  try {
+    const response = await request("GET", "/healthz");
+    assert.equal(response.status, 200);
+    assert.equal(response.body.status, "ok");
+  } finally {
+    await close();
+  }
+});
+
+test("регистрация, дубликат логина и валидация", async () => {
+  const { request, close } = await startServer();
+  try {
+    const created = await request("POST", "/api/auth/register", {
+      body: { name: "Тест Тестов", login: "TEST@Example.RU", password: "secret123", role: "seeker" },
+    });
+    assert.equal(created.status, 201);
+    assert.equal(created.body.user.login, "test@example.ru");
+    assert.equal(created.body.user.role, "seeker");
+    assert.ok(created.headers.get("set-cookie")?.includes("sid="));
+    const token = created.body.token;
+
+    const me = await request("GET", "/api/auth/me", { token });
+    assert.equal(me.status, 200);
+    assert.equal(me.body.user.name, "Тест Тестов");
+
+    const guestSession = await request("GET", "/api/auth/session");
+    assert.equal(guestSession.status, 200);
+    assert.equal(guestSession.body.user, null);
+
+    const signedSession = await request("GET", "/api/auth/session", { token });
+    assert.equal(signedSession.status, 200);
+    assert.equal(signedSession.body.user.login, "test@example.ru");
+
+    const duplicate = await request("POST", "/api/auth/register", {
+      body: { name: "Другой", login: "test@example.ru", password: "secret123", role: "employer" },
+    });
+    assert.equal(duplicate.status, 409);
+    assert.equal(duplicate.body.error.code, "login_taken");
+
+    const invalid = await request("POST", "/api/auth/register", {
+      body: { name: "A", login: "x", password: "123", role: "boss", extra: true },
+    });
+    assert.equal(invalid.status, 400);
+    assert.equal(invalid.body.error.code, "validation_error");
+    for (const field of ["name", "login", "password", "role", "extra"]) {
+      assert.ok(invalid.body.error.details[field], `нет ошибки по полю ${field}`);
+    }
+  } finally {
+    await close();
+  }
+});
+
+test("вход демо-аккаунтом, неверный пароль и выход", async () => {
+  const { request, close } = await startServer();
+  try {
+    const { user, token } = await login(request, "seeker@demo.ru");
+    assert.equal(user.name, "Алексей Смирнов");
+
+    const wrong = await request("POST", "/api/auth/login", {
+      body: { login: "seeker@demo.ru", password: "nope" },
+    });
+    assert.equal(wrong.status, 401);
+    assert.equal(wrong.body.error.code, "invalid_credentials");
+
+    const logout = await request("POST", "/api/auth/logout", { token });
+    assert.equal(logout.status, 204);
+
+    const me = await request("GET", "/api/auth/me", { token });
+    assert.equal(me.status, 401);
+  } finally {
+    await close();
+  }
+});
+
+test("лента отдаёт 15 открытых подработок с репутацией работодателя", async () => {
+  const { request, close } = await startServer();
+  try {
+    const anonymous = await request("GET", "/api/gigs");
+    assert.equal(anonymous.status, 200);
+    assert.equal(anonymous.body.total, 21);
+    const open = anonymous.body.gigs.filter((gig) => !gig.closed);
+    assert.equal(open.length, 15);
+    assert.equal(open.every((gig) => gig.responded === false), true);
+
+    const kurier = anonymous.body.gigs.find((gig) => gig.id === "gig-kurier-vecher");
+    assert.equal(kurier.employer.name, "Даркстор «Полка»");
+    assert.equal(kurier.employer.confirmedPayouts, 3);
+    assert.equal(kurier.employer.verified, true);
+    assert.equal(kurier.autoCloseOnReply, true);
+    assert.equal(kurier.isOwner, false);
+    assert.deepEqual(kurier.contact.phone, "+7 495 120-45-18");
+
+    const { token } = await login(request, "seeker@demo.ru");
+    const withUser = await request("GET", "/api/gigs", { token });
+    assert.equal(withUser.body.gigs.length, 21);
+
+    const page = await request("GET", "/api/gigs?limit=5&offset=5");
+    assert.equal(page.body.gigs.length, 5);
+    assert.equal(page.body.limit, 5);
+    assert.equal(page.body.offset, 5);
+
+    const huge = await request("GET", "/api/gigs?limit=9999");
+    assert.equal(huge.body.limit, 100);
+  } finally {
+    await close();
+  }
+});
+
+test("отклик: доступ только соискателю, повторный — конфликт, автозакрытие и отмена", async () => {
+  const { request, close } = await startServer();
+  try {
+    const employer = await login(request, "employer@demo.ru");
+    const seeker = await login(request, "seeker@demo.ru");
+
+    const byEmployer = await request("POST", "/api/gigs/gig-kurier-vecher/apply", {
+      token: employer.token,
+      body: { message: "я работодатель" },
+    });
+    assert.equal(byEmployer.status, 403);
+    assert.equal(byEmployer.body.error.code, "forbidden");
+
+    const applied = await request("POST", "/api/gigs/gig-kurier-vecher/apply", {
+      token: seeker.token,
+      body: { message: "Свободен сегодня, живу рядом." },
+    });
+    assert.equal(applied.status, 201);
+    assert.equal(applied.body.gig.responded, true);
+    assert.equal(applied.body.gig.closed, true);
+    assert.equal(applied.body.application.message, "Свободен сегодня, живу рядом.");
+
+    const again = await request("POST", "/api/gigs/gig-kurier-vecher/apply", {
+      token: seeker.token,
+    });
+    assert.equal(again.status, 409);
+    assert.equal(again.body.error.code, "gig_closed");
+
+    const withdrawn = await request("DELETE", "/api/gigs/gig-kurier-vecher/apply", {
+      token: seeker.token,
+    });
+    assert.equal(withdrawn.status, 200);
+    assert.equal(withdrawn.body.gig.closed, false);
+    assert.equal(withdrawn.body.gig.responded, false);
+
+    const normal = await request("POST", "/api/gigs/gig-sborka-zakazov/apply", { token: seeker.token });
+    assert.equal(normal.status, 201);
+    assert.equal(normal.body.gig.closed, false);
+
+    const duplicate = await request("POST", "/api/gigs/gig-sborka-zakazov/apply", { token: seeker.token });
+    assert.equal(duplicate.status, 409);
+    assert.equal(duplicate.body.error.code, "already_applied");
+
+    const anonymous = await request("POST", "/api/gigs/gig-sborka-zakazov/apply");
+    assert.equal(anonymous.status, 401);
+
+    const missing = await request("POST", "/api/gigs/gig-nope/apply", { token: seeker.token });
+    assert.equal(missing.status, 404);
+  } finally {
+    await close();
+  }
+});
+
+test("публикация: доступна любому вошедшему, валидация и запись в базу", async () => {
+  const { request, close, db } = await startServer();
+  try {
+    const seeker = await login(request, "seeker@demo.ru");
+    const asSeeker = await request("POST", "/api/gigs", {
+      token: seeker.token,
+      body: gigPayload({ title: "Смена от соискателя" }),
+    });
+    assert.equal(asSeeker.status, 201, JSON.stringify(asSeeker.body));
+    assert.equal(asSeeker.body.gig.isOwner, true);
+
+    const anonymous = await request("POST", "/api/gigs", { body: gigPayload() });
+    assert.equal(anonymous.status, 401);
+
+    const employer = await login(request, "employer@demo.ru");
+    const created = await request("POST", "/api/gigs", { token: employer.token, body: gigPayload() });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    assert.equal(created.body.gig.title, "Разборка витрины после выставки");
+    assert.equal(created.body.gig.hours, 4);
+    assert.equal(created.body.gig.isOwner, true);
+    assert.equal(created.body.gig.applicationsCount, 0);
+
+    const stored = db.prepare("SELECT * FROM gigs WHERE id = ?").get(created.body.gig.id);
+    assert.equal(stored.pay_amount, 1800);
+    assert.equal(stored.auto_close_on_reply, 0);
+    assert.deepEqual(JSON.parse(stored.tags), ["Разовые задачи", "Без опыта"]);
+
+    const feed = await request("GET", "/api/gigs?limit=100", { token: employer.token });
+    assert.ok(feed.body.gigs.some((gig) => gig.id === created.body.gig.id));
+
+    const badPay = await request("POST", "/api/gigs", {
+      token: employer.token,
+      body: gigPayload({ pay: 0 }),
+    });
+    assert.equal(badPay.status, 400);
+    assert.ok(badPay.body.error.details.pay);
+
+    const unknownField = await request("POST", "/api/gigs", {
+      token: employer.token,
+      body: gigPayload({ employerId: 1 }),
+    });
+    assert.equal(unknownField.status, 400);
+    assert.ok(unknownField.body.error.details.employerId);
+
+    const remote = await request("POST", "/api/gigs", {
+      token: employer.token,
+      body: gigPayload({ format: "remote", place: "" }),
+    });
+    assert.equal(remote.status, 201);
+    assert.equal(remote.body.gig.place, "Удалённо");
+
+    const badJson = await request("POST", "/api/gigs", { token: employer.token, raw: "{oops" });
+    assert.equal(badJson.status, 400);
+    assert.equal(badJson.body.error.code, "invalid_json");
+  } finally {
+    await close();
+  }
+});
+
+test("лимит публикаций для нового аккаунта", async () => {
+  const { request, close } = await startServer();
+  try {
+    const registered = await request("POST", "/api/auth/register", {
+      body: { name: "Новый Работодатель", login: "new-employer@example.ru", password: "secret123", role: "employer" },
+    });
+    assert.equal(registered.status, 201);
+    const token = registered.body.token;
+
+    for (let index = 1; index <= 3; index += 1) {
+      const created = await request("POST", "/api/gigs", {
+        token,
+        body: gigPayload({ title: `Разовая задача номер ${index}` }),
+      });
+      assert.equal(created.status, 201, JSON.stringify(created.body));
+    }
+
+    const fourth = await request("POST", "/api/gigs", {
+      token,
+      body: gigPayload({ title: "Четвёртая задача сверх лимита" }),
+    });
+    assert.equal(fourth.status, 429);
+    assert.equal(fourth.body.error.code, "gig_limit_reached");
+    assert.deepEqual(fourth.body.error.details, { limit: 3, active: 3 });
+  } finally {
+    await close();
+  }
+});
+
+test("профиль соискателя: отклики, гиг и выплата", async () => {
+  const { request, close } = await startServer();
+  try {
+    const { token } = await login(request, "seeker@demo.ru");
+    await request("POST", "/api/gigs/gig-foto-tovarov/apply", {
+      token,
+      body: { message: "Есть портфолио, пришлю ссылку." },
+    });
+
+    const profile = await request("GET", "/api/profile", { token });
+    assert.equal(profile.status, 200);
+    assert.equal(profile.body.user.role, "seeker");
+    assert.equal(profile.body.stats.responses, 1);
+    const application = profile.body.applications[0];
+    assert.equal(application.gig.id, "gig-foto-tovarov");
+    assert.equal(application.gig.employer, "Мастерская «Тёплый свет»");
+    assert.equal(application.payout, null);
+    assert.equal(application.message, "Есть портфолио, пришлю ссылку.");
+
+    const anonymous = await request("GET", "/api/profile");
+    assert.equal(anonymous.status, 401);
+  } finally {
+    await close();
+  }
+});
+
+test("профиль работодателя: свои подработки, отклики и репутация", async () => {
+  const { request, close } = await startServer();
+  try {
+    const seeker = await login(request, "seeker@demo.ru");
+    const employer = await login(request, "employer@demo.ru");
+    await request("POST", "/api/gigs/gig-sborka-zakazov/apply", {
+      token: seeker.token,
+      body: { message: "Готов выйти завтра." },
+    });
+
+    const profile = await request("GET", "/api/profile", { token: employer.token });
+    assert.equal(profile.status, 200);
+    assert.equal(profile.body.user.role, "employer");
+    assert.ok(profile.body.stats.openGigs >= 2);
+    assert.ok(profile.body.stats.closedGigs >= 1);
+    assert.equal(profile.body.stats.confirmedPayouts, 3);
+
+    const gig = profile.body.gigs.find((item) => item.id === "gig-sborka-zakazov");
+    assert.equal(gig.applications.length, 1);
+    assert.equal(gig.applications[0].worker.name, "Алексей Смирнов");
+    assert.equal(gig.applications[0].message, "Готов выйти завтра.");
+    assert.ok(gig.applicationsCount >= 1);
+  } finally {
+    await close();
+  }
+});
+
+test("удаление подработки: только автор", async () => {
+  const { request, close } = await startServer();
+  try {
+    const voskhod = await login(request, "voskhod@demo.ru");
+    const forbidden = await request("DELETE", "/api/gigs/gig-kurier-vecher", { token: voskhod.token });
+    assert.equal(forbidden.status, 403);
+
+    const polka = await login(request, "employer@demo.ru");
+    const created = await request("POST", "/api/gigs", { token: polka.token, body: gigPayload() });
+    const removed = await request("DELETE", `/api/gigs/${created.body.gig.id}`, { token: polka.token });
+    assert.equal(removed.status, 204);
+
+    const gone = await request("GET", `/api/gigs/${created.body.gig.id}`);
+    assert.equal(gone.status, 404);
+    assert.equal(gone.body.error.code, "not_found");
+  } finally {
+    await close();
+  }
+});
+
+test("смена роли: соискатель становится работодателем и может размещать", async () => {
+  const { request, close } = await startServer();
+  try {
+    const registration = await request("POST", "/api/auth/register", {
+      body: { name: "Новый Пользователь", login: "role_switch", password: "123456", role: "seeker", city: "Москва" },
+    });
+    assert.equal(registration.status, 201, JSON.stringify(registration.body));
+    const { token } = registration.body;
+    assert.equal(registration.body.user.role, "seeker");
+
+    const published = await request("POST", "/api/gigs", { token, body: gigPayload() });
+    assert.equal(published.status, 201, JSON.stringify(published.body));
+
+    const ownProfile = await request("GET", "/api/profile", { token });
+    assert.equal(ownProfile.status, 200);
+    assert.ok(ownProfile.body.gigs.some((gig) => gig.id === published.body.gig.id));
+
+    const badRole = await request("POST", "/api/profile/role", { token, body: { role: "admin" } });
+    assert.equal(badRole.status, 400);
+
+    const switched = await request("POST", "/api/profile/role", { token, body: { role: "employer" } });
+    assert.equal(switched.status, 200, JSON.stringify(switched.body));
+    assert.equal(switched.body.user.role, "employer");
+
+    const created = await request("POST", "/api/gigs", { token, body: gigPayload() });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+
+    const back = await request("POST", "/api/profile/role", { token, body: { role: "seeker" } });
+    assert.equal(back.body.user.role, "seeker");
+  } finally {
+    await close();
+  }
+});
+
+test("лента не отдаёт 304: повторный запрос приходит с телом", async () => {
+  const { base, request, close } = await startServer();
+  try {
+    const first = await request("GET", "/api/gigs?limit=100");
+    assert.equal(first.status, 200);
+    assert.ok(first.body.gigs.length > 0);
+    assert.equal(first.headers.get("etag"), null);
+    assert.match(first.headers.get("cache-control") ?? "", /no-store/);
+
+    const second = await fetch(`${base}/api/gigs?limit=100`, {
+      headers: { "if-none-match": 'W/"7779-ZwMNFd/1Q3a5ulMn8YbryEAHjng"' },
+    });
+    const secondText = await second.text();
+    assert.equal(second.status, 200);
+    assert.equal(JSON.parse(secondText).gigs.length, first.body.gigs.length);
+  } finally {
+    await close();
+  }
+});
+
+test("неизвестный маршрут API отдаёт структуру ошибки", async () => {
+  const { request, close } = await startServer({ seed: false });
+  try {
+    const response = await request("GET", "/api/nope");
+    assert.equal(response.status, 404);
+    assert.equal(response.body.error.code, "not_found");
+    assert.equal((await request("GET", "/api/gigs")).body.gigs.length, 0);
+  } finally {
+    await close();
+  }
+});
