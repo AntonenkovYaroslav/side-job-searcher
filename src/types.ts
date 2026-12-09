@@ -42,8 +42,6 @@ export interface Application {
 
 export interface Gig {
   id: string;
-  /** Демо-подработка из набора фронтенда: отклик по ней хранится в браузере. */
-  demo?: boolean;
   title: string;
   employer: Employer;
   pay: number;
