@@ -18,7 +18,10 @@ const children = [
     stdio: "inherit",
     env: { ...process.env, PORT: "3001" },
   }),
-  spawn(process.execPath, [viteBin, "--host", "0.0.0.0", "--port", "3000"], { stdio: "inherit" }),
+  spawn(process.execPath, [viteBin, "--host", "0.0.0.0", "--port", "3000"], {
+    stdio: "inherit",
+    env: { ...process.env, SMENA_API_EXTERNAL: "1" },
+  }),
 ];
 
 let stopping = false;

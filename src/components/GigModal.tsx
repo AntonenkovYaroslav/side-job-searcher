@@ -228,19 +228,14 @@ export function GigModal({
               Вы откликнулись
             </p>
             <p className="mt-1 text-sm text-ink-soft">
-              {formatResponseDate(gig.myApplication.createdAt)}
-              {gig.demo ? "" : ` · ${user?.name ?? ""}`}
+              {formatResponseDate(gig.myApplication.createdAt)} · {user?.name}
             </p>
             {gig.myApplication.message ? (
               <p className="mt-2 rounded-tile bg-surface/70 px-2.5 py-2 text-sm leading-relaxed text-ink-soft">
                 {gig.myApplication.message}
               </p>
             ) : null}
-            <p className="mt-1 text-xs text-muted">
-              {gig.demo
-                ? "Это демо-подработка: отклик хранится в этом браузере и работодателю не уходит."
-                : "Отклик сохранён в аккаунте и виден работодателю."}
-            </p>
+            <p className="mt-1 text-xs text-muted">Отклик сохранён в аккаунте и виден работодателю.</p>
             {gig.closed ? (
               <p className="mt-3 flex items-center gap-1.5 rounded-tile border border-line bg-surface px-2.5 py-2 text-xs font-medium text-ink">
                 <LockIcon size={13} />
@@ -278,7 +273,7 @@ export function GigModal({
               Отклики закрыты
             </button>
           </div>
-        ) : !user && !gig.demo ? (
+        ) : !user ? (
           <div className="rounded-tile border border-line bg-canvas/60 p-4">
             <h3 className="text-base font-semibold text-ink">Войдите, чтобы откликнуться</h3>
             <p className="mt-1 text-sm text-muted">
@@ -293,7 +288,7 @@ export function GigModal({
               Войти или зарегистрироваться
             </button>
           </div>
-        ) : user?.role === "employer" && !gig.demo ? (
+        ) : user.role === "employer" ? (
           <p className="rounded-tile bg-sunken px-3 py-2.5 text-sm text-ink-soft">
             Вы вошли как работодатель. Откликаться на подработки могут соискатели — выберите роль при регистрации
             или войдите другим аккаунтом.
@@ -302,9 +297,7 @@ export function GigModal({
           <div id="respond-form">
             <h3 className="text-base font-semibold text-ink">Откликнуться на подработку</h3>
             <p className="mt-1 text-sm text-muted">
-              {gig.demo
-                ? "Демо-подработка: отклик сохранится в этом браузере, вход не нужен."
-                : `Отклик от имени ${user?.name ?? ""}. Сообщение увидит только работодатель.`}
+              Отклик от имени {user.name}. Сообщение увидит только работодатель.
             </p>
             {gig.autoCloseOnReply ? (
               <p className="mt-2 flex items-start gap-1.5 rounded-tile bg-accent-soft px-2.5 py-2 text-xs leading-relaxed text-accent-ink">

@@ -13,14 +13,7 @@ import { AuthModal } from "./components/AuthModal";
 import { ProfileView } from "./components/ProfileView";
 import { Header, type View } from "./components/Header";
 import { ApiError, api, hasApi, type CreateGigInput } from "./lib/api";
-import {
-  isDemoGig,
-  mergeFeed,
-  readDemoReplies,
-  writeDemoReplies,
-  type DemoReplies,
-  type DemoReply,
-} from "./data/demoGigs";
+import { DEMO_GIGS } from "./data/demoGigs";
 import { gigsWord, minutesOf, payPerShift, plural } from "./lib/format";
 import { AlertIcon, CheckIcon, ClockIcon, FilterIcon, PinIcon, TargetIcon } from "./components/icons";
 
@@ -73,8 +66,7 @@ export default function App() {
   const [authOpen, setAuthOpen] = useState(false);
   const [pendingIntent, setPendingIntent] = useState<"create" | null>(null);
 
-  const [serverGigs, setServerGigs] = useState<Gig[]>([]);
-  const [demoReplies, setDemoReplies] = useState<DemoReplies>(() => readDemoReplies());
+  const [gigs, setGigs] = useState<Gig[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [demoMode, setDemoMode] = useState(false);
@@ -90,11 +82,9 @@ export default function App() {
   const [toast, setToast] = useState<Toast | null>(null);
   const toastTimer = useRef<number | null>(null);
 
-  const gigs = useMemo(() => mergeFeed(serverGigs, demoReplies), [serverGigs, demoReplies]);
-
   async function loadGigs() {
     if (!hasApi) {
-      setServerGigs([]);
+      setGigs(DEMO_GIGS);
       setLoadError(null);
       setDemoMode(true);
       setDemoReason("Страница отдана без сервера: в разметке нет метки smena-api, поэтому запросы к /api не отправляются.");
@@ -103,14 +93,14 @@ export default function App() {
     }
     try {
       const data = await api.listGigs();
-      setServerGigs(data.gigs);
+      setGigs(data.gigs);
       setLoadError(null);
       setDemoMode(false);
       setDemoReason(null);
     } catch (error) {
-      // Бэкенда нет (страница отдана статикой) — демо-набор всё равно в ленте.
+      // Бэкенда нет (страница отдана статикой) — показываем демо-набор, а не пустую ленту.
       if (error instanceof ApiError && (error.status === 0 || error.code === "api_unavailable")) {
-        setServerGigs([]);
+        setGigs(DEMO_GIGS);
         setLoadError(null);
         setDemoMode(true);
         setDemoReason(describeError(error));
@@ -220,17 +210,7 @@ export default function App() {
   }
 
   function replaceGig(next: Gig) {
-    setServerGigs((prev) => prev.map((gig) => (gig.id === next.id ? next : gig)));
-  }
-
-  function setDemoReply(gigId: string, reply: DemoReply | null) {
-    setDemoReplies((prev) => {
-      const next = { ...prev };
-      if (reply) next[gigId] = reply;
-      else delete next[gigId];
-      writeDemoReplies(next);
-      return next;
-    });
+    setGigs((prev) => prev.map((gig) => (gig.id === next.id ? next : gig)));
   }
 
   function changeFilters(patch: Partial<FilterState>) {
@@ -286,14 +266,6 @@ export default function App() {
   }
 
   async function handleRespond(gigId: string, message: string) {
-    const target = gigs.find((gig) => gig.id === gigId);
-    if (target && isDemoGig(target)) {
-      // Демо-подработка: отклик живёт в этом браузере и серверу не отправляется.
-      setDemoReply(gigId, { at: new Date().toISOString(), message });
-      setActiveGigId(null);
-      showToast("Отклик сохранён в этом браузере — демо-подработка, работодателю он не уходит");
-      return;
-    }
     try {
       const { gig } = await api.apply(gigId, message);
       replaceGig(gig);
@@ -313,12 +285,6 @@ export default function App() {
   }
 
   async function handleWithdraw(gigId: string) {
-    const target = gigs.find((gig) => gig.id === gigId);
-    if (target && isDemoGig(target)) {
-      setDemoReply(gigId, null);
-      showToast("Отклик на демо-подработку отменён");
-      return;
-    }
     try {
       const { gig } = await api.withdraw(gigId);
       replaceGig(gig);
@@ -331,7 +297,7 @@ export default function App() {
 
   async function handleCreate(input: CreateGigInput) {
     const { gig } = await api.createGig(input);
-    setServerGigs((prev) => [gig, ...prev]);
+    setGigs((prev) => [gig, ...prev]);
     setCreating(false);
     setView("feed");
     setQuery("");
@@ -343,7 +309,7 @@ export default function App() {
   async function handleDeleteGig(gigId: string) {
     try {
       await api.deleteGig(gigId);
-      setServerGigs((prev) => prev.filter((gig) => gig.id !== gigId));
+      setGigs((prev) => prev.filter((gig) => gig.id !== gigId));
       setActiveGigId(null);
       void loadProfile();
       showToast("Объявление удалено");
@@ -452,8 +418,8 @@ export default function App() {
                     <AlertIcon size={16} />
                   </span>
                   <p className="min-w-0 flex-1">
-                    Сервер недоступен, поэтому в ленте только встроенные демонстрационные подработки
-                    (с пометкой «Демо»). Отклик на них сохраняется в этом браузере, без сервера.
+                    Демо-режим: сервер недоступен, показаны демонстрационные подработки. Вход, отклики
+                    и публикация работают только при запущенном сервере (<code>npm start</code>).
                     {demoReason ? (
                       <span className="mt-1 block break-words text-xs text-ink-soft">{demoReason}</span>
                     ) : null}

@@ -29,7 +29,7 @@ function apiServer(): Plugin {
   let child: ChildProcess | null = null;
   let stopping = false;
   const start = () => {
-    if (child || stopping) return;
+    if (child || stopping || process.env.SMENA_API_EXTERNAL === '1') return;
     child = spawn(process.execPath, ['server/index.mjs'], {
       env: { ...process.env, PORT: String(API_PORT) },
       stdio: 'inherit',

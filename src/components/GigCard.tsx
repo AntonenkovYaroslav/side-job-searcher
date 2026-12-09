@@ -49,11 +49,6 @@ export function GigCard({ gig, onOpen, onQuickRespond }: GigCardProps) {
               Ваше объявление
             </span>
           ) : null}
-          {gig.demo ? (
-            <span className="rounded-pill border border-line px-2 py-0.5 text-2xs font-medium text-muted">
-              Демо
-            </span>
-          ) : null}
         </div>
       </div>
 
