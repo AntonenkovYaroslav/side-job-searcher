@@ -23,6 +23,17 @@ function daysAgo(days) {
   return new Date(Date.now() - days * DAY).toISOString();
 }
 
+function categoryForGig(gig) {
+  if (gig.category) return gig.category;
+  const text = `${gig.title} ${(gig.tags ?? []).join(" ")}`.toLowerCase();
+  if (/курьер|доставк/.test(text)) return "delivery";
+  if (/грузчик|разгруз|склад/.test(text)) return "loaders";
+  if (/строй|ремонт/.test(text)) return "construction";
+  if (/уборк|клининг/.test(text)) return "cleaning";
+  if (/разнорабоч|помощник|сборк|помощь/.test(text)) return "handyman";
+  return "other";
+}
+
 const EMPLOYERS = [
   { key: "polka", name: "Даркстор «Полка»", login: "employer@demo.ru", verified: 1, age: 420 },
   { key: "voskhod", name: "Гипермаркет «Восход»", login: "voskhod@demo.ru", verified: 1, age: 610 },
@@ -566,8 +577,8 @@ function insertGig(db, employerId, gig, { status = "open", publishedAgo = 120 } 
        starts_at, start_time, end_time, hours, schedule, summary, description, requirements, tags,
        urgent, no_experience, same_day_pay, auto_close_on_reply, status,
        contact_name, contact_phone, contact_note, created_at, area, people_needed,
-       payment_terms, transport_conditions, access_conditions)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       payment_terms, transport_conditions, access_conditions, category, workers_needed)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     gig.id,
     employerId,
@@ -600,6 +611,8 @@ function insertGig(db, employerId, gig, { status = "open", publishedAgo = 120 } 
     gig.paymentTerms ?? "",
     gig.transportConditions ?? "",
     gig.accessConditions ?? "",
+    categoryForGig(gig),
+    gig.workersNeeded ?? gig.peopleNeeded ?? 1,
   );
 }
 

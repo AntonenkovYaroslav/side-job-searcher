@@ -2,7 +2,7 @@
  * Демонстрационные подработки на случай, когда страница открыта без бэкенда
  * (статический хостинг или превью без API). Состав повторяет серверный сид.
  */
-import type { Employer, Gig, PayType, WorkFormat } from "../types";
+import type { Employer, Gig, PayType, WorkCategory, WorkFormat } from "../types";
 
 type DemoRow = {
   id: string;
@@ -10,6 +10,7 @@ type DemoRow = {
   title: string;
   pay: number;
   payType: PayType;
+  category?: WorkCategory;
   format: WorkFormat;
   place: string;
   area?: string;
@@ -26,9 +27,21 @@ type DemoRow = {
   summary: string;
   applicationsCount: number;
   minutesAgo: number;
+  workersNeeded?: number;
 };
 
 const MINUTE = 60_000;
+
+function inferCategory(row: DemoRow): WorkCategory {
+  if (row.category) return row.category;
+  const text = `${row.title} ${row.tags.join(" ")}`.toLowerCase();
+  if (/курьер|доставк/.test(text)) return "delivery";
+  if (/грузчик|разгруз|склад/.test(text)) return "loaders";
+  if (/строй|ремонт/.test(text)) return "construction";
+  if (/уборк|клининг/.test(text)) return "cleaning";
+  if (/разнорабоч|помощник|сборк|помощь/.test(text)) return "handyman";
+  return "other";
+}
 
 const EMPLOYERS: Employer[] = [
   { id: 1, name: "Даркстор «Полка»", city: "Москва", verified: true, confirmedPayouts: 3, closedGigs: 1, isNewAccount: false, createdAt: "2024-10-14T09:00:00.000Z" },
@@ -69,9 +82,11 @@ const ROWS: DemoRow[] = [
 
 export const DEMO_GIGS: Gig[] = ROWS.map(({ minutesAgo, employerId, ...row }) => ({
   ...row,
+  category: inferCategory({ ...row, employerId, minutesAgo }),
   area: row.area ?? "",
   city: row.city ?? "Москва",
-  peopleNeeded: 1,
+  workersNeeded: row.workersNeeded ?? 1,
+  peopleNeeded: row.workersNeeded ?? 1,
   paymentTerms: "",
   transportConditions: "",
   accessConditions: "",

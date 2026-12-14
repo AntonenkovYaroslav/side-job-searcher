@@ -1,4 +1,4 @@
-import type { Gig, Payout, Profile, PayType, Role, User, WorkFormat } from "../types";
+import type { Gig, Payout, Profile, PayType, Role, User, WorkCategory, WorkFormat } from "../types";
 
 export class ApiError extends Error {
   status: number;
@@ -211,11 +211,13 @@ export interface CreateGigInput {
   title: string;
   pay: number;
   payType: PayType;
+  category: WorkCategory;
   format: WorkFormat;
   place: string;
   area?: string;
   city?: string;
   date?: string;
+  workersNeeded?: number;
   peopleNeeded?: number;
   paymentTerms?: string;
   transportConditions?: string;
@@ -242,6 +244,15 @@ export interface LocationSuggestion {
   place: string;
   area: string;
   city: string;
+}
+
+export interface TelegramStatus {
+  linked: boolean;
+  username: string;
+  isActive: boolean;
+  city: string;
+  category: string;
+  minPay: number;
 }
 
 export const api = {
@@ -325,6 +336,14 @@ export const api = {
 
   profile(): Promise<Profile> {
     return request<Profile>("/profile");
+  },
+
+  telegramStatus(): Promise<TelegramStatus> {
+    return request<TelegramStatus>("/profile/telegram");
+  },
+
+  createTelegramLink(): Promise<{ url: string; expiresAt: string }> {
+    return request<{ url: string; expiresAt: string }>("/profile/telegram/link", { method: "POST" });
   },
 
   claimPayout(gigId: string, workerId: number): Promise<{ payout: Payout }> {

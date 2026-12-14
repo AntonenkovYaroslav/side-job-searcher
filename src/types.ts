@@ -1,8 +1,24 @@
 export type PayType = "shift" | "hour" | "task";
 export type WorkFormat = "offline" | "remote";
 export type Role = "seeker" | "employer";
+export type WorkCategory =
+  | "loaders"
+  | "handyman"
+  | "construction"
+  | "delivery"
+  | "cleaning"
+  | "other";
 export type ApplicationStatus = "sent" | "hired" | "withdrawn";
 export type PayoutStatus = "claimed_by_employer" | "confirmed_by_worker";
+
+export const WORK_CATEGORY_LABEL: Record<WorkCategory, string> = {
+  loaders: "Грузчики",
+  handyman: "Разнорабочие",
+  construction: "Стройка и ремонт",
+  delivery: "Доставка и курьеры",
+  cleaning: "Уборка",
+  other: "Другое",
+};
 
 export interface User {
   id: number;
@@ -51,10 +67,12 @@ export interface Gig {
   employer: Employer;
   pay: number;
   payType: PayType;
+  category: WorkCategory;
   format: WorkFormat;
   place: string;
   area: string;
   city: string;
+  workersNeeded: number;
   peopleNeeded: number;
   paymentTerms: string;
   transportConditions: string;
@@ -98,10 +116,12 @@ export interface ProfileGig {
   employer: string;
   pay: number;
   payType: PayType;
+  category: WorkCategory;
   format: WorkFormat;
   place: string;
   area: string;
   city: string;
+  workersNeeded: number;
   peopleNeeded: number;
   paymentTerms: string;
   transportConditions: string;

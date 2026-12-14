@@ -5,8 +5,12 @@ import express from "express";
 import { createApp } from "./app.mjs";
 import { openDatabase } from "./db.mjs";
 import { seedDemoData } from "./seed.mjs";
+import { startTelegramBot } from "./telegramBot.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
+const envPath = resolve(here, "../.env");
+if (existsSync(envPath)) process.loadEnvFile(envPath);
+
 const dbPath = process.env.DB_PATH ?? resolve(here, "data.db");
 const port = Number(process.env.PORT ?? 3000);
 const distDir = resolve(here, "../dist");
@@ -18,6 +22,11 @@ const { seeded } = seedDemoData(db);
 if (seeded) console.log(JSON.stringify({ level: "info", message: "demo data seeded", dbPath }));
 
 const app = createApp(db);
+const telegramBot = startTelegramBot(db);
+console.log(JSON.stringify({
+  level: "info",
+  message: telegramBot ? "telegram bot started" : "telegram bot disabled: missing token",
+}));
 
 // Собранный фронтенд отдаём тем же сервером: в продакшене /api и страница на одном origin.
 // Метка в <head> сообщает клиенту, что рядом живой API: статический хостинг её не отдаёт,
@@ -38,6 +47,7 @@ const server = app.listen(port, () => {
 
 function shutdown(signal) {
   console.log(JSON.stringify({ level: "info", message: "shutting down", signal }));
+  void telegramBot?.stop();
   server.close(() => {
     db.close();
     process.exit(0);

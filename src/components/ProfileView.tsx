@@ -1,5 +1,6 @@
 import { formatMoney, dateLabel, payTypeLabel, timeRange, payoutsWord, plural } from "../lib/format";
 import type { Profile, User } from "../types";
+import type { TelegramStatus } from "../lib/api";
 import { ArrowRightIcon, BriefcaseIcon, CheckIcon, ClockIcon, InboxIcon, PinIcon, SendIcon, TrashIcon } from "./icons";
 
 type ProfileViewProps = {
@@ -16,6 +17,12 @@ type ProfileViewProps = {
   onRetry: () => void;
   onLogout: () => void;
   onSwitchRole: (role: User["role"]) => void;
+  telegramStatus: TelegramStatus | null;
+  telegramLink: { url: string; expiresAt: string } | null;
+  telegramError: string | null;
+  telegramBusy: boolean;
+  onCreateTelegramLink: () => void;
+  onRefreshTelegram: () => void;
 };
 
 function Stat({ label, value }: { label: string; value: string | number }) {
@@ -65,6 +72,12 @@ export function ProfileView({
   onRetry,
   onLogout,
   onSwitchRole,
+  telegramStatus,
+  telegramLink,
+  telegramError,
+  telegramBusy,
+  onCreateTelegramLink,
+  onRefreshTelegram,
 }: ProfileViewProps) {
   if (loading && !profile) {
     return (
@@ -171,6 +184,50 @@ export function ProfileView({
             </>
           )}
         </div>
+      </section>
+
+      <section className="rounded-tile border border-line bg-surface p-4 shadow-raise">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-semibold text-ink">Уведомления в Telegram</h3>
+            <p className="mt-1 text-sm text-muted">
+              {telegramStatus?.linked
+                ? `Аккаунт привязан${telegramStatus.username ? `: @${telegramStatus.username}` : ""}. Уведомления о новых сменах ${telegramStatus.isActive ? "включены" : "выключены"}.`
+                : "Привяжите Telegram, чтобы получать уведомления о подходящих сменах и событиях по откликам."}
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {telegramStatus?.linked ? (
+              <button
+                type="button"
+                onClick={onRefreshTelegram}
+                className="inline-flex h-9 items-center rounded-tile border border-line bg-surface px-3 text-xs font-medium text-ink-soft hover:bg-sunken"
+              >
+                Обновить статус
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onCreateTelegramLink}
+                disabled={telegramBusy}
+                className="inline-flex h-9 items-center rounded-tile bg-accent px-3 text-xs font-semibold text-white hover:bg-accent-hover disabled:opacity-60"
+              >
+                {telegramBusy ? "Создаём ссылку…" : "Привязать Telegram"}
+              </button>
+            )}
+          </div>
+        </div>
+        {telegramLink && !telegramStatus?.linked ? (
+          <p className="mt-3 rounded-tile bg-accent-soft px-3 py-2 text-sm text-accent-ink">
+            <a href={telegramLink.url} target="_blank" rel="noreferrer" className="font-semibold underline underline-offset-2">
+              Открыть Telegram для привязки
+            </a>
+            <span className="mt-1 block text-xs">
+              Ссылка действует до {new Date(telegramLink.expiresAt).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })}.
+            </span>
+          </p>
+        ) : null}
+        {telegramError ? <p role="alert" className="mt-2 text-xs text-danger">{telegramError}</p> : null}
       </section>
 
       {isEmployer || employerGigs.length > 0 ? (

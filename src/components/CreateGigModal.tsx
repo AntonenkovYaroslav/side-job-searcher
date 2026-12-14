@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import type { PayType, WorkFormat } from "../types";
+import { WORK_CATEGORY_LABEL, type PayType, type WorkCategory, type WorkFormat } from "../types";
 import { ApiError, api, type CreateGigInput } from "../lib/api";
 import { Modal } from "./Modal";
 import { PlusIcon } from "./icons";
@@ -13,6 +13,7 @@ interface FormState {
   title: string;
   pay: string;
   payType: PayType;
+  category: WorkCategory;
   format: WorkFormat;
   place: string;
   area: string;
@@ -36,6 +37,7 @@ const EMPTY: FormState = {
   title: "",
   pay: "",
   payType: "shift",
+  category: "other",
   format: "offline",
   place: "",
   area: "",
@@ -56,7 +58,7 @@ const EMPTY: FormState = {
 };
 
 type Errors = Partial<Record<
-  "title" | "pay" | "place" | "area" | "city" | "peopleNeeded" | "date" | "start" | "end" |
+  "title" | "pay" | "category" | "place" | "area" | "city" | "peopleNeeded" | "date" | "start" | "end" |
   "paymentTerms" | "transportConditions" | "accessConditions" | "description",
   string
 >>;
@@ -90,6 +92,8 @@ const PAY_TYPES: { value: PayType; label: string }[] = [
   { value: "hour", label: "За час" },
   { value: "task", label: "За задачу" },
 ];
+
+const CATEGORIES = Object.entries(WORK_CATEGORY_LABEL) as [WorkCategory, string][];
 
 function fieldClass(hasError: boolean): string {
   return `h-11 w-full rounded-tile border bg-surface px-3 text-sm text-ink placeholder:text-muted/80 focus:outline-none ${
@@ -232,11 +236,12 @@ export function CreateGigModal({ onClose, onCreate }: CreateGigModalProps) {
         title,
         pay: Math.round(pay),
         payType: form.payType,
+        category: form.category,
         format: form.format,
         place: form.format === "remote" ? "Удалённо" : place,
         area,
         city: form.city.trim() || "Калининград",
-        peopleNeeded,
+        workersNeeded: peopleNeeded,
         paymentTerms: form.paymentTerms.trim(),
         transportConditions: form.transportConditions.trim(),
         accessConditions: form.accessConditions.trim(),
@@ -258,11 +263,12 @@ export function CreateGigModal({ onClose, onCreate }: CreateGigModalProps) {
         const details = error.details ?? {};
         const fieldErrors: Errors = {};
         for (const key of [
-          "title", "pay", "place", "area", "city", "peopleNeeded", "date", "start", "end",
+          "title", "pay", "category", "place", "area", "city", "peopleNeeded", "date", "start", "end",
           "paymentTerms", "transportConditions", "accessConditions", "description",
         ] as const) {
           if (details[key]) fieldErrors[key] = details[key];
         }
+        if (details.workersNeeded) fieldErrors.peopleNeeded = details.workersNeeded;
         setErrors(fieldErrors);
         setFormError(error.message);
       } else {
@@ -343,6 +349,23 @@ export function CreateGigModal({ onClose, onCreate }: CreateGigModalProps) {
               className={`${fieldClass(Boolean(errors.pay))} tnum`}
             />
             {errors.pay ? <ErrorText id="create-pay-error">{errors.pay}</ErrorText> : null}
+          </div>
+
+          <div>
+            <label htmlFor="create-category" className="mb-1 block text-xs font-medium text-ink-soft">
+              Тип работ
+            </label>
+            <select
+              id="create-category"
+              value={form.category}
+              onChange={(event) => patch({ category: event.target.value as WorkCategory })}
+              className={fieldClass(Boolean(errors.category))}
+            >
+              {CATEGORIES.map(([value, label]) => (
+                <option key={value} value={value}>{label}</option>
+              ))}
+            </select>
+            {errors.category ? <ErrorText id="create-category-error">{errors.category}</ErrorText> : null}
           </div>
 
           <fieldset>

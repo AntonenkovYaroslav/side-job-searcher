@@ -1,4 +1,4 @@
-import type { Gig } from "../types";
+import { WORK_CATEGORY_LABEL, type Gig } from "../types";
 import {
   dateLabel,
   formatPay,
@@ -80,6 +80,9 @@ export function GigCard({ gig, onOpen, onQuickRespond }: GigCardProps) {
             Новый аккаунт
           </span>
         ) : null}
+        <span className="rounded-pill border border-line bg-surface px-1.5 py-0.5 font-medium text-ink-soft">
+          {WORK_CATEGORY_LABEL[gig.category]}
+        </span>
         <span>
           {gig.employer.confirmedPayouts > 0
             ? `${gig.employer.confirmedPayouts} ${payoutsWord(gig.employer.confirmedPayouts)}`
@@ -113,8 +116,8 @@ export function GigCard({ gig, onOpen, onQuickRespond }: GigCardProps) {
         </span>
         <span className="shrink-0">{gig.format === "remote" ? "удалённый формат" : "офлайн"}</span>
       </div>
-      {gig.peopleNeeded > 1 ? (
-        <p className="mt-2 text-xs font-medium text-ink-soft">Нужно людей: {gig.peopleNeeded}</p>
+      {gig.workersNeeded > 1 ? (
+        <p className="mt-2 text-xs font-medium text-ink-soft">Нужно людей: {gig.workersNeeded}</p>
       ) : null}
 
       <div className="mt-3 flex items-stretch rounded-tile border border-line/70 bg-sunken/70">

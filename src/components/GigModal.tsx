@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import type { Gig, User } from "../types";
+import { WORK_CATEGORY_LABEL, type Gig, type User } from "../types";
 import {
   dateLabel,
   formatPay,
@@ -65,14 +65,17 @@ export function GigModal({
           {gig.format === "offline" ? <PinIcon size={12} /> : null}
           {gig.format === "remote" ? "Удалённо" : "Офлайн"}
         </span>
+        <span className="rounded-pill bg-accent-soft px-2 py-0.5 text-2xs font-semibold text-accent-ink">
+          {WORK_CATEGORY_LABEL[gig.category]}
+        </span>
         {gig.format === "offline" ? (
           <span className="inline-flex items-center gap-1 rounded-pill bg-sunken px-2 py-0.5 text-2xs font-medium text-ink-soft">
             {gig.area ? `${gig.area}, ` : ""}{gig.place}, {gig.city}
           </span>
         ) : null}
-        {gig.peopleNeeded > 1 ? (
+        {gig.workersNeeded > 1 ? (
           <span className="rounded-pill bg-sunken px-2 py-0.5 text-2xs font-medium text-ink-soft">
-            Нужно людей: {gig.peopleNeeded}
+            Нужно людей: {gig.workersNeeded}
           </span>
         ) : null}
         {gig.urgent ? (

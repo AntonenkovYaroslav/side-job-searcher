@@ -1,5 +1,5 @@
 import express from "express";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import {
   clearSessionCookie,
   createRateLimiter,
@@ -14,6 +14,7 @@ import {
   withAuth,
 } from "./auth.mjs";
 import { nowIso, transaction } from "./db.mjs";
+import { WORK_CATEGORIES, notifyGigSubscribers, notifyLinkedUser } from "./telegramBot.mjs";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const NEW_ACCOUNT_DAYS = 30;
@@ -22,10 +23,24 @@ const GIG_LIMIT = { newAccount: 3, regular: 25 };
 const PAY_TYPES = ["shift", "hour", "task"];
 const FORMATS = ["offline", "remote"];
 const ROLES = ["seeker", "employer"];
+const CATEGORIES = WORK_CATEGORIES.map(({ value }) => value);
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 function sendError(response, status, code, message, details) {
   response.status(status).json({ error: details ? { code, message, details } : { code, message } });
+}
+
+function reportTelegramFailure(operation, error) {
+  console.error(JSON.stringify({
+    level: "error",
+    service: "telegram",
+    operation,
+    message: error instanceof Error ? error.message : String(error),
+  }));
+}
+
+function dispatchTelegram(operation, task, onSuccess) {
+  void task.then((result) => onSuccess?.(result)).catch((error) => reportTelegramFailure(operation, error));
 }
 
 function asString(value) {
@@ -69,6 +84,77 @@ function parseList(value) {
   } catch {
     return [];
   }
+}
+
+function formatLocationSuggestion(placeValue, areaValue, cityValue, regionValue) {
+  const place = asString(placeValue);
+  const area = asString(areaValue);
+  const city = asString(cityValue);
+  const region = asString(regionValue);
+  const label = [...new Set([place, area, city, region].filter(Boolean))].join(", ");
+  return label ? { label, place: place || label, area, city } : null;
+}
+
+function photonSuggestions(data) {
+  if (!isObject(data) || !Array.isArray(data.features)) return null;
+  return data.features.flatMap((feature) => {
+    if (!isObject(feature) || !isObject(feature.properties)) return [];
+    const properties = feature.properties;
+    const country = asString(properties.country).toLocaleLowerCase("ru-RU");
+    const countryCode = asString(properties.countrycode).toLocaleLowerCase("ru-RU");
+    if (countryCode !== "ru" && country !== "россия" && country !== "russia") return [];
+
+    const street = asString(properties.street);
+    const houseNumber = asString(properties.housenumber);
+    const place =
+      [street, houseNumber].filter(Boolean).join(" ") ||
+      asString(properties.name) ||
+      asString(properties.locality) ||
+      asString(properties.district);
+    const area = asString(properties.district) || asString(properties.suburb);
+    const city =
+      asString(properties.city) ||
+      asString(properties.town) ||
+      asString(properties.village) ||
+      asString(properties.municipality) ||
+      asString(properties.locality) ||
+      asString(properties.county);
+    const suggestion = formatLocationSuggestion(place, area, city, properties.state);
+    return suggestion ? [suggestion] : [];
+  });
+}
+
+function nominatimSuggestions(data) {
+  if (!Array.isArray(data)) return null;
+  return data.flatMap((result) => {
+    if (!isObject(result) || !isObject(result.address)) return [];
+    const address = result.address;
+    if (asString(address.country_code).toLowerCase() !== "ru") return [];
+
+    const street =
+      asString(address.road) ||
+      asString(address.pedestrian) ||
+      asString(address.footway) ||
+      asString(address.residential);
+    const houseNumber = asString(address.house_number);
+    const place =
+      [street, houseNumber].filter(Boolean).join(" ") ||
+      asString(result.name) ||
+      asString(result.display_name).split(",")[0];
+    const area =
+      asString(address.city_district) ||
+      asString(address.suburb) ||
+      asString(address.neighbourhood) ||
+      asString(address.county);
+    const city =
+      asString(address.city) ||
+      asString(address.town) ||
+      asString(address.village) ||
+      asString(address.municipality) ||
+      asString(address.county);
+    const suggestion = formatLocationSuggestion(place, area, city, address.state);
+    return suggestion ? [suggestion] : [];
+  });
 }
 
 const GIG_SELECT = `
@@ -121,7 +207,9 @@ function publicGig(row, { user, application } = {}) {
     place: row.place,
     area: row.area,
     city: row.city,
-    peopleNeeded: row.people_needed,
+    category: row.category,
+    workersNeeded: row.workers_needed ?? row.people_needed,
+    peopleNeeded: row.workers_needed ?? row.people_needed,
     paymentTerms: row.payment_terms,
     transportConditions: row.transport_conditions,
     accessConditions: row.access_conditions,
@@ -199,6 +287,8 @@ function validateGigInput(body) {
       "place",
       "area",
       "city",
+      "category",
+      "workersNeeded",
       "peopleNeeded",
       "paymentTerms",
       "transportConditions",
@@ -228,6 +318,7 @@ function validateGigInput(body) {
   const payType = asString(body?.payType);
   const format = asString(body?.format) || "offline";
   const city = asString(body?.city) || "Москва";
+  const category = asString(body?.category) || "other";
   let dayOffset = Number(body?.dayOffset ?? 0);
   let selectedDate = null;
   if (body?.date !== undefined) {
@@ -259,7 +350,7 @@ function validateGigInput(body) {
   const end = asString(body?.end);
   const place = asString(body?.place);
   const area = asString(body?.area);
-  const peopleNeeded = Number(body?.peopleNeeded ?? 1);
+  const workersNeeded = Number(body?.workersNeeded ?? body?.peopleNeeded ?? 1);
   const paymentTerms = asString(body?.paymentTerms);
   const transportConditions = asString(body?.transportConditions);
   const accessConditions = asString(body?.accessConditions);
@@ -277,9 +368,10 @@ function validateGigInput(body) {
     errors.place = "Укажите район";
   }
   if (city.length > 60) errors.city = "Город слишком длинный";
+  if (!CATEGORIES.includes(category)) errors.category = "Выберите тип работ";
   if (area.length > 120) errors.area = "Район или направление — до 120 символов";
-  if (!Number.isInteger(peopleNeeded) || peopleNeeded < 1 || peopleNeeded > 100) {
-    errors.peopleNeeded = "Количество людей от 1 до 100";
+  if (!Number.isInteger(workersNeeded) || workersNeeded < 1 || workersNeeded > 100) {
+    errors.workersNeeded = "Количество людей от 1 до 100";
   }
   for (const [field, value] of [
     ["paymentTerms", paymentTerms],
@@ -332,7 +424,8 @@ function validateGigInput(body) {
       place: format === "remote" ? "Удалённо" : place,
       area,
       city,
-      peopleNeeded,
+      category,
+      workersNeeded,
       paymentTerms,
       transportConditions,
       accessConditions,
@@ -533,12 +626,25 @@ export function createApp(db) {
       return;
     }
 
+    const cleanQuery = query
+      .replace(/\s+/g, " ")
+      .replace(/^[,\s]+|[,\s]+$/g, "")
+      .replace(/(?:,\s*)?(?:Россия|Russia)$/i, "")
+      .trim();
+    const normalizedCity = city.replace(/\s+/g, " ").trim();
+    const queryIncludesCity =
+      normalizedCity &&
+      cleanQuery.toLocaleLowerCase("ru-RU").includes(normalizedCity.toLocaleLowerCase("ru-RU"));
+    const searchQuery = [cleanQuery, normalizedCity && !queryIncludesCity ? normalizedCity : "", "Россия"]
+      .filter(Boolean)
+      .join(", ");
     const url = new URL("https://photon.komoot.io/api/");
-    url.searchParams.set("q", city ? `${query}, ${city}, Россия` : `${query}, Россия`);
+    url.searchParams.set("q", searchQuery);
     url.searchParams.set("lang", "ru");
     url.searchParams.set("limit", "6");
     url.searchParams.set("bbox", "19.63,41.18,180,81.86");
 
+    let photonFailure = null;
     try {
       const geocoderResponse = await fetch(url, {
         headers: {
@@ -548,52 +654,98 @@ export function createApp(db) {
         signal: AbortSignal.timeout(6000),
       });
       if (!geocoderResponse.ok) {
-        console.error(JSON.stringify({ level: "warn", service: "photon", status: geocoderResponse.status }));
-        sendError(response, 502, "geocoder_unavailable", "Сервис подсказок адресов временно недоступен");
+        const responseBody = await geocoderResponse.text();
+        photonFailure = `HTTP ${geocoderResponse.status}`;
+        if (geocoderResponse.status === 400) {
+          console.warn(JSON.stringify({
+            level: "warn",
+            service: "photon",
+            status: geocoderResponse.status,
+            parameters: Object.fromEntries(url.searchParams.entries()),
+            response: responseBody.slice(0, 500),
+          }));
+        } else {
+          console.warn(JSON.stringify({
+            level: "warn",
+            service: "photon",
+            status: geocoderResponse.status,
+            message: responseBody.slice(0, 300),
+          }));
+        }
+      } else {
+        const data = await geocoderResponse.json();
+        const suggestions = photonSuggestions(data);
+        if (suggestions === null) {
+          photonFailure = "invalid_response";
+        } else if (suggestions.length > 0) {
+          response.json({ suggestions: suggestions.slice(0, 6) });
+          return;
+        } else {
+          photonFailure = "no_results";
+        }
+      }
+    } catch (error) {
+      photonFailure = error instanceof Error ? error.message : String(error);
+    }
+
+    console.warn(JSON.stringify({
+      level: "warn",
+      service: "geocoder",
+      provider: "photon",
+      fallback: "nominatim",
+      query: searchQuery,
+      reason: photonFailure,
+    }));
+
+    const fallbackUrl = new URL("https://nominatim.openstreetmap.org/search");
+    fallbackUrl.searchParams.set("q", searchQuery);
+    fallbackUrl.searchParams.set("format", "jsonv2");
+    fallbackUrl.searchParams.set("addressdetails", "1");
+    fallbackUrl.searchParams.set("limit", "6");
+    fallbackUrl.searchParams.set("countrycodes", "ru");
+    fallbackUrl.searchParams.set("accept-language", "ru");
+
+    try {
+      const fallbackResponse = await fetch(fallbackUrl, {
+        headers: {
+          "User-Agent": "SmenaJobSearch/1.0 (+https://github.com/AntonenkovYaroslav/side-job-searcher)",
+          "Accept-Language": "ru",
+        },
+        signal: AbortSignal.timeout(6000),
+      });
+      if (!fallbackResponse.ok) {
+        const responseBody = await fallbackResponse.text();
+        console.error(JSON.stringify({
+          level: "error",
+          service: "nominatim",
+          status: fallbackResponse.status,
+          query: searchQuery,
+          response: responseBody.slice(0, 300),
+        }));
+        sendError(response, 502, "geocoder_unavailable", "Сервисы подсказок адресов временно недоступны");
         return;
       }
 
-      const data = await geocoderResponse.json();
-      if (!isObject(data) || !Array.isArray(data.features)) {
+      const data = await fallbackResponse.json();
+      const suggestions = nominatimSuggestions(data);
+      if (suggestions === null) {
+        console.error(JSON.stringify({
+          level: "error",
+          service: "nominatim",
+          message: "invalid_response",
+          query: searchQuery,
+        }));
         sendError(response, 502, "geocoder_invalid_response", "Сервис адресов вернул некорректный ответ");
         return;
       }
-
-      const suggestions = data.features.flatMap((feature) => {
-        if (!isObject(feature) || !isObject(feature.properties)) return [];
-        const properties = feature.properties;
-        const country = asString(properties.country).toLocaleLowerCase("ru-RU");
-        const countryCode = asString(properties.countrycode).toLocaleLowerCase("ru-RU");
-        if (countryCode !== "ru" && country !== "россия" && country !== "russia") return [];
-
-        const street = asString(properties.street);
-        const houseNumber = asString(properties.housenumber);
-        const place = [street, houseNumber].filter(Boolean).join(" ") ||
-          asString(properties.name) ||
-          asString(properties.locality) ||
-          asString(properties.district);
-        const area = asString(properties.district) || asString(properties.suburb);
-        const suggestionCity =
-          asString(properties.city) ||
-          asString(properties.town) ||
-          asString(properties.village) ||
-          asString(properties.municipality) ||
-          asString(properties.locality) ||
-          asString(properties.county);
-        const label = [...new Set([place, area, suggestionCity, asString(properties.state)].filter(Boolean))]
-          .join(", ");
-        return label ? [{ label, place: place || label, area, city: suggestionCity }] : [];
-      });
-
-      response.json({ suggestions });
+      response.json({ suggestions: suggestions.slice(0, 6) });
     } catch (error) {
-      console.error(
-        JSON.stringify({
-          level: "warn",
-          service: "photon",
-          message: error instanceof Error ? error.message : String(error),
-        }),
-      );
+      console.error(JSON.stringify({
+        level: "error",
+        service: "nominatim",
+        query: searchQuery,
+        message: error instanceof Error ? error.message : String(error),
+      }));
       sendError(response, 502, "geocoder_unavailable", "Не удалось получить подсказки адресов");
     }
   });
@@ -663,8 +815,8 @@ export function createApp(db) {
          starts_at, start_time, end_time, hours, schedule, summary, description, requirements, tags,
          urgent, no_experience, same_day_pay, auto_close_on_reply, status,
          contact_name, contact_phone, contact_note, created_at, area, people_needed,
-         payment_terms, transport_conditions, access_conditions)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         payment_terms, transport_conditions, access_conditions, category, workers_needed)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       id,
       request.user.id,
@@ -692,13 +844,29 @@ export function createApp(db) {
       value.contactNote,
       nowIso(),
       value.area,
-      value.peopleNeeded,
+      value.workersNeeded,
       value.paymentTerms,
       value.transportConditions,
       value.accessConditions,
+      value.category,
+      value.workersNeeded,
     );
 
     const row = db.prepare(`${GIG_SELECT} WHERE g.id = ?`).get(id);
+    dispatchTelegram("gig_subscriptions", notifyGigSubscribers(db, row), (result) => {
+      console.log(JSON.stringify({
+        level: "info",
+        service: "telegram",
+        message: "gig subscription push",
+        gigId: id,
+        matchedSubscribers: result.matchedCount,
+        sentSubscribers: result.sentCount,
+        pushSent: result.pushSent,
+        skippedReason: result.skippedReason,
+        failedSubscribers: result.failedCount,
+        errors: result.errors,
+      }));
+    });
     response.status(201).json({ gig: publicGig(row, { user: request.user }) });
   });
 
@@ -758,6 +926,14 @@ export function createApp(db) {
       return { application, gig: publicGig(row, { user: request.user, application }) };
     });
 
+    dispatchTelegram(
+      "new_application",
+      notifyLinkedUser(
+        db,
+        gig.employer_id,
+        `Новый отклик на «${gig.title}» от ${request.user.name}${message ? `: ${message}` : ""}`,
+      ),
+    );
     response.status(201).json(result);
   });
 
@@ -803,7 +979,9 @@ export function createApp(db) {
       return;
     }
 
-    const gig = db.prepare("SELECT id, employer_id, pay_amount FROM gigs WHERE id = ?").get(request.params.id);
+    const gig = db
+      .prepare("SELECT id, employer_id, pay_amount, title FROM gigs WHERE id = ?")
+      .get(request.params.id);
     if (!gig) {
       sendError(response, 404, "not_found", "Подработка не найдена");
       return;
@@ -838,6 +1016,14 @@ export function createApp(db) {
         .run(gig.id, gig.employer_id, workerId, gig.pay_amount, claimedAt);
       return Number(result.lastInsertRowid);
     });
+    dispatchTelegram(
+      "payout_claimed",
+      notifyLinkedUser(
+        db,
+        workerId,
+        `Работодатель отметил смену «${gig.title}» выполненной и оплаченной. Подтвердите получение в профиле на сайте.`,
+      ),
+    );
     response.status(201).json({
       payout: {
         id: payoutId,
@@ -899,6 +1085,44 @@ export function createApp(db) {
     response.json({ user: publicUser(row) });
   });
 
+  app.get("/api/profile/telegram", requireUser, (request, response) => {
+    const subscription = db
+      .prepare(
+        `SELECT chat_id, username, is_active, city, category, min_pay, updated_at
+           FROM telegram_subscriptions WHERE user_id = ? ORDER BY updated_at DESC LIMIT 1`,
+      )
+      .get(request.user.id);
+    response.json({
+      linked: Boolean(subscription),
+      username: subscription?.username ?? "",
+      isActive: Boolean(subscription?.is_active),
+      city: subscription?.city ?? "",
+      category: subscription?.category ?? "",
+      minPay: subscription?.min_pay ?? 0,
+    });
+  });
+
+  app.post("/api/profile/telegram/link", requireUser, (request, response) => {
+    const botUsername = asString(process.env.TELEGRAM_BOT_USERNAME).replace(/^@/, "");
+    if (!process.env.TELEGRAM_BOT_TOKEN || !botUsername) {
+      sendError(response, 503, "telegram_not_configured", "Привязка Telegram пока не настроена на сервере");
+      return;
+    }
+    const code = randomBytes(16).toString("base64url");
+    const createdAt = nowIso();
+    const expiresAt = new Date(Date.now() + 10 * 60_000).toISOString();
+    transaction(db, () => {
+      db.prepare("DELETE FROM telegram_link_codes WHERE user_id = ? AND used_at IS NULL").run(request.user.id);
+      db.prepare(
+        "INSERT INTO telegram_link_codes (code, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+      ).run(code, request.user.id, createdAt, expiresAt);
+    });
+    response.status(201).json({
+      url: `https://t.me/${botUsername}?start=${code}`,
+      expiresAt,
+    });
+  });
+
   app.get("/api/profile", requireUser, (request, response) => {
     const user = request.user;
 
@@ -908,7 +1132,8 @@ export function createApp(db) {
           `SELECT a.id AS application_id, a.status AS application_status, a.message,
                   a.created_at AS applied_at,
                   g.id, g.title, g.pay_amount, g.pay_unit, g.format, g.place, g.city, g.starts_at,
-                  g.area, g.people_needed, g.payment_terms, g.transport_conditions, g.access_conditions,
+                  g.area, g.category, g.people_needed, g.workers_needed,
+                  g.payment_terms, g.transport_conditions, g.access_conditions,
                   g.start_time, g.end_time, g.hours, g.status, g.auto_close_on_reply,
                   e.name AS employer_name,
                   p.id AS payout_id, p.amount AS payout_amount, p.status AS payout_status,
@@ -958,7 +1183,9 @@ export function createApp(db) {
             place: row.place,
             area: row.area,
             city: row.city,
-            peopleNeeded: row.people_needed,
+            category: row.category,
+            workersNeeded: row.workers_needed ?? row.people_needed,
+            peopleNeeded: row.workers_needed ?? row.people_needed,
             paymentTerms: row.payment_terms,
             transportConditions: row.transport_conditions,
             accessConditions: row.access_conditions,

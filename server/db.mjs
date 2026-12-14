@@ -93,6 +93,50 @@ const MIGRATIONS = [
       ALTER TABLE gigs ADD COLUMN access_conditions TEXT NOT NULL DEFAULT '';
     `,
   },
+  {
+    id: "003_gig_categories_telegram",
+    sql: `
+      ALTER TABLE gigs ADD COLUMN category TEXT NOT NULL DEFAULT 'other';
+      ALTER TABLE gigs ADD COLUMN workers_needed INTEGER NOT NULL DEFAULT 1;
+      UPDATE gigs SET category = CASE
+        WHEN lower(title || ' ' || tags) LIKE '%курьер%'
+          OR lower(title || ' ' || tags) LIKE '%доставк%' THEN 'delivery'
+        WHEN lower(title || ' ' || tags) LIKE '%грузчик%'
+          OR lower(title || ' ' || tags) LIKE '%разгруз%' THEN 'loaders'
+        WHEN lower(title || ' ' || tags) LIKE '%строител%'
+          OR lower(title || ' ' || tags) LIKE '%ремонт%' THEN 'construction'
+        WHEN lower(title || ' ' || tags) LIKE '%уборк%'
+          OR lower(title || ' ' || tags) LIKE '%клининг%' THEN 'cleaning'
+        WHEN lower(title || ' ' || tags) LIKE '%разнорабоч%' THEN 'handyman'
+        ELSE 'other'
+      END;
+      UPDATE gigs SET workers_needed = people_needed;
+      CREATE INDEX gigs_category ON gigs(category);
+      CREATE INDEX gigs_city_category ON gigs(city, category);
+
+      CREATE TABLE telegram_subscriptions (
+        chat_id TEXT PRIMARY KEY,
+        user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        username TEXT NOT NULL DEFAULT '',
+        city TEXT NOT NULL DEFAULT '',
+        category TEXT NOT NULL DEFAULT '',
+        min_pay INTEGER NOT NULL DEFAULT 0 CHECK (min_pay >= 0),
+        is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX telegram_subscriptions_user ON telegram_subscriptions(user_id);
+      CREATE INDEX telegram_subscriptions_active ON telegram_subscriptions(is_active, city, category);
+
+      CREATE TABLE telegram_link_codes (
+        code TEXT PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        used_at TEXT
+      );
+      CREATE INDEX telegram_link_codes_user ON telegram_link_codes(user_id);
+    `,
+  },
 ];
 
 /** Открывает базу (файл или :memory:) и применяет миграции один раз. */

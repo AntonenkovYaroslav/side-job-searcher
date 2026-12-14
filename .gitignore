@@ -5,3 +5,6 @@ node_modules/
 *.tsbuildinfo
 *.tsbuildinfo
 tsconfig.tsbuildinfo
+.env
+.env.*
+!.env.example

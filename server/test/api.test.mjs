@@ -3,6 +3,12 @@ import test from "node:test";
 import { createApp } from "../app.mjs";
 import { openDatabase } from "../db.mjs";
 import { seedDemoData } from "../seed.mjs";
+import {
+  matchGigToSubscription,
+  notifyGigSubscribers,
+  processTelegramUpdate,
+  startTelegramBot,
+} from "../telegramBot.mjs";
 
 async function startServer({ seed = true } = {}) {
   const db = openDatabase(":memory:");
@@ -42,6 +48,7 @@ function gigPayload(overrides = {}) {
     title: "Разборка витрины после выставки",
     pay: 1800,
     payType: "task",
+    category: "loaders",
     format: "offline",
     place: "Красная Пресня",
     area: "Калининградская область",
@@ -81,6 +88,172 @@ test("healthz отвечает и база на месте", async () => {
     assert.equal(response.status, 200);
     assert.equal(response.body.status, "ok");
   } finally {
+    await close();
+  }
+});
+
+test("матчинг Telegram-подписки учитывает город, категорию, оплату и активность", () => {
+  const gig = { city: "Светлогорск", category: "delivery", pay: 2800 };
+  assert.equal(matchGigToSubscription(gig, { city: "", category: "", min_pay: 0, is_active: 1 }), true);
+  assert.equal(matchGigToSubscription(gig, { city: "Светлогорск", category: "delivery", min_pay: 2500, is_active: 1 }), true);
+  assert.equal(matchGigToSubscription(gig, { city: "Калининград", category: "", min_pay: 0, is_active: 1 }), false);
+  assert.equal(matchGigToSubscription(gig, { city: "", category: "cleaning", min_pay: 0, is_active: 1 }), false);
+  assert.equal(matchGigToSubscription(gig, { city: "", category: "", min_pay: 3000, is_active: 1 }), false);
+  assert.equal(matchGigToSubscription(gig, { city: "", category: "", min_pay: 0, is_active: 0 }), false);
+});
+
+test("Telegram push сообщает причину пропуска и число совпавших подписок", async () => {
+  const db = openDatabase(":memory:");
+  try {
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO telegram_subscriptions (chat_id, city, category, min_pay, is_active, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    ).run("chat-1", "Москва", "loaders", 1000, 1, now);
+    const gig = { city: "Москва", category: "loaders", pay: 1800 };
+    const missingToken = await notifyGigSubscribers(db, gig, { token: "" });
+    assert.equal(missingToken.matchedCount, 1);
+    assert.equal(missingToken.sentCount, 0);
+    assert.equal(missingToken.pushSent, false);
+    assert.equal(missingToken.skippedReason, "missing_token");
+
+    const noMatches = await notifyGigSubscribers(
+      db,
+      { ...gig, city: "Светлогорск" },
+      { token: "" },
+    );
+    assert.equal(noMatches.matchedCount, 0);
+    assert.equal(noMatches.pushSent, false);
+    assert.equal(noMatches.skippedReason, "no_matching_subscribers");
+  } finally {
+    db.close();
+  }
+});
+
+test("Telegram link code одноразово привязывает чат к профилю", async () => {
+  const { request, close, db } = await startServer();
+  const previousToken = process.env.TELEGRAM_BOT_TOKEN;
+  const previousUsername = process.env.TELEGRAM_BOT_USERNAME;
+  const originalFetch = globalThis.fetch;
+  try {
+    process.env.TELEGRAM_BOT_TOKEN = "test-token";
+    process.env.TELEGRAM_BOT_USERNAME = "@smena_test_bot";
+    const { token } = await login(request, "seeker@demo.ru");
+    const before = await request("GET", "/api/profile/telegram", { token });
+    assert.equal(before.status, 200);
+    assert.equal(before.body.linked, false);
+
+    const link = await request("POST", "/api/profile/telegram/link", { token });
+    assert.equal(link.status, 201);
+    assert.match(link.body.url, /^https:\/\/t\.me\/smena_test_bot\?start=/);
+    const code = new URL(link.body.url).searchParams.get("start");
+    assert.ok(code);
+    assert.equal(db.prepare("SELECT user_id FROM telegram_link_codes WHERE code = ?").get(code).user_id, 16);
+
+    globalThis.fetch = async (input, init) => {
+      if (String(input).startsWith("https://api.telegram.org/")) {
+        return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return originalFetch(input, init);
+    };
+    await processTelegramUpdate(db, "test-token", {
+      update_id: 1,
+      message: { chat: { id: 987654 }, from: { username: "test_worker" }, text: `/start ${code}` },
+    });
+
+    const linked = db.prepare("SELECT user_id, username, is_active FROM telegram_subscriptions WHERE chat_id = ?").get("987654");
+    assert.equal(linked.user_id, 16);
+    assert.equal(linked.username, "test_worker");
+    assert.equal(linked.is_active, 1);
+    assert.ok(db.prepare("SELECT used_at FROM telegram_link_codes WHERE code = ?").get(code).used_at);
+
+    await processTelegramUpdate(db, "test-token", {
+      update_id: 2,
+      message: { chat: { id: 987655 }, from: { username: "other" }, text: `/start ${code}` },
+    });
+    assert.equal(db.prepare("SELECT chat_id FROM telegram_subscriptions WHERE chat_id = ?").get("987655"), undefined);
+    assert.equal((await request("GET", "/api/profile/telegram", { token })).body.linked, true);
+    assert.equal(startTelegramBot(db, { token: "" }), null);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (previousToken === undefined) delete process.env.TELEGRAM_BOT_TOKEN;
+    else process.env.TELEGRAM_BOT_TOKEN = previousToken;
+    if (previousUsername === undefined) delete process.env.TELEGRAM_BOT_USERNAME;
+    else process.env.TELEGRAM_BOT_USERNAME = previousUsername;
+    await close();
+  }
+});
+
+test("создание подработки рассылает Telegram только подходящим активным подпискам", async () => {
+  const { request, close, db } = await startServer();
+  const previousToken = process.env.TELEGRAM_BOT_TOKEN;
+  const previousUrl = process.env.PUBLIC_APP_URL;
+  const originalFetch = globalThis.fetch;
+  const sentMessages = [];
+  try {
+    process.env.TELEGRAM_BOT_TOKEN = "test-token";
+    process.env.PUBLIC_APP_URL = "https://smena.example";
+    const now = new Date().toISOString();
+    const insert = db.prepare(
+      `INSERT INTO telegram_subscriptions (chat_id, city, category, min_pay, is_active, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    );
+    insert.run("chat-match", "Москва", "loaders", 1500, 1, now);
+    insert.run("chat-city-mismatch", "Светлогорск", "loaders", 0, 1, now);
+    insert.run("chat-category-mismatch", "Москва", "delivery", 0, 1, now);
+    insert.run("chat-inactive", "", "", 0, 0, now);
+
+    globalThis.fetch = async (input, init) => {
+      if (String(input).startsWith("https://api.telegram.org/")) {
+        sentMessages.push(JSON.parse(init.body));
+        return new Response(JSON.stringify({ ok: true, result: { message_id: sentMessages.length } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return originalFetch(input, init);
+    };
+
+    const employer = await login(request, "employer@demo.ru");
+    const seeker = await login(request, "seeker@demo.ru");
+    db.prepare(
+      `INSERT INTO telegram_subscriptions (chat_id, user_id, is_active, updated_at)
+       VALUES (?, ?, 0, ?), (?, ?, 0, ?)`,
+    ).run("chat-employer", employer.user.id, now, "chat-worker", seeker.user.id, now);
+    const created = await request("POST", "/api/gigs", {
+      token: employer.token,
+      body: gigPayload({ title: "Новая смена для Telegram" }),
+    });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    assert.equal(sentMessages.length, 1);
+    assert.equal(sentMessages[0].chat_id, "chat-match");
+    assert.match(sentMessages[0].text, /Новая смена для Telegram/);
+    assert.match(sentMessages[0].text, /Москва/);
+    assert.match(sentMessages[0].text, /Нужно человек: 2/);
+    assert.match(sentMessages[0].text, /smena\.example/);
+
+    await request("POST", `/api/gigs/${created.body.gig.id}/apply`, { token: seeker.token });
+    await request("POST", `/api/gigs/${created.body.gig.id}/payout`, {
+      token: employer.token,
+      body: { workerId: seeker.user.id },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(sentMessages.length, 3);
+    assert.equal(sentMessages[1].chat_id, "chat-employer");
+    assert.match(sentMessages[1].text, /Новый отклик/);
+    assert.equal(sentMessages[2].chat_id, "chat-worker");
+    assert.match(sentMessages[2].text, /отметил смену/);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (previousToken === undefined) delete process.env.TELEGRAM_BOT_TOKEN;
+    else process.env.TELEGRAM_BOT_TOKEN = previousToken;
+    if (previousUrl === undefined) delete process.env.PUBLIC_APP_URL;
+    else process.env.PUBLIC_APP_URL = previousUrl;
     await close();
   }
 });
@@ -140,6 +313,71 @@ test("подсказки адресов передают поиск Photon и в
     assert.equal(invalid.status, 400);
   } finally {
     globalThis.fetch = originalFetch;
+    await close();
+  }
+});
+
+test("Photon 400 логирует параметры и адреса Калининграда ищутся через Nominatim", async () => {
+  const { request, close } = await startServer();
+  const originalFetch = globalThis.fetch;
+  const originalWarn = console.warn;
+  const warnings = [];
+  let photonUrl;
+  let nominatimUrl;
+  let nominatimHeaders;
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input));
+    if (url.hostname === "photon.komoot.io") {
+      photonUrl = url;
+      return new Response("Invalid bbox parameter", { status: 400 });
+    }
+    if (url.hostname === "nominatim.openstreetmap.org") {
+      nominatimUrl = url;
+      nominatimHeaders = new Headers(init?.headers);
+      return new Response(
+        JSON.stringify([
+          {
+            name: "улица Ленина",
+            address: {
+              road: "улица Ленина",
+              house_number: "12",
+              suburb: "Центральный район",
+              city: "Калининград",
+              state: "Калининградская область",
+              country_code: "ru",
+            },
+          },
+        ]),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    return originalFetch(input, init);
+  };
+  console.warn = (message) => warnings.push(JSON.parse(message));
+
+  try {
+    const response = await request(
+      "GET",
+      `/api/locations/suggest?q=${encodeURIComponent("Ленина")}&city=${encodeURIComponent("Калининград")}`,
+    );
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    assert.deepEqual(response.body.suggestions[0], {
+      label: "улица Ленина 12, Центральный район, Калининград, Калининградская область",
+      place: "улица Ленина 12",
+      area: "Центральный район",
+      city: "Калининград",
+    });
+    assert.equal(photonUrl.searchParams.get("q"), "Ленина, Калининград, Россия");
+    assert.equal(nominatimUrl.searchParams.get("countrycodes"), "ru");
+    assert.equal(nominatimUrl.searchParams.get("accept-language"), "ru");
+    assert.match(nominatimHeaders.get("user-agent"), /SmenaJobSearch/);
+
+    const photonDiagnostic = warnings.find((entry) => entry.service === "photon" && entry.status === 400);
+    assert.deepEqual(photonDiagnostic.parameters, Object.fromEntries(photonUrl.searchParams.entries()));
+    assert.equal(photonDiagnostic.response, "Invalid bbox parameter");
+  } finally {
+    globalThis.fetch = originalFetch;
+    console.warn = originalWarn;
     await close();
   }
 });
@@ -221,6 +459,7 @@ test("лента отдаёт открытые подработки разных
 
     const kurier = anonymous.body.gigs.find((gig) => gig.id === "gig-kurier-vecher");
     assert.equal(kurier.employer.name, "Даркстор «Полка»");
+    assert.equal(kurier.category, "delivery");
     assert.equal(kurier.employer.confirmedPayouts, 3);
     assert.equal(kurier.employer.verified, true);
     assert.equal(kurier.autoCloseOnReply, true);
@@ -228,6 +467,8 @@ test("лента отдаёт открытые подработки разных
     assert.deepEqual(kurier.contact.phone, "+7 495 120-45-18");
     const svetlogorsk = anonymous.body.gigs.find((gig) => gig.id === "gig-vyezd-svetlogorsk");
     assert.equal(svetlogorsk.city, "Светлогорск");
+    assert.equal(svetlogorsk.category, "handyman");
+    assert.equal(svetlogorsk.workersNeeded, 1);
     assert.equal(svetlogorsk.area, "Калининградская область");
 
     const { token } = await login(request, "seeker@demo.ru");
@@ -327,7 +568,17 @@ test("публикация: доступна любому вошедшему, в
     assert.deepEqual(JSON.parse(stored.tags), ["Разовые задачи", "Без опыта"]);
     assert.equal(stored.area, "Калининградская область");
     assert.equal(stored.people_needed, 2);
+    assert.equal(stored.workers_needed, 2);
+    assert.equal(created.body.gig.workersNeeded, 2);
+    assert.equal(created.body.gig.category, "loaders");
     assert.equal(stored.transport_conditions, "Доставка от вокзала");
+
+    const defaultWorkers = await request("POST", "/api/gigs", {
+      token: employer.token,
+      body: gigPayload({ title: "Задача с одним исполнителем", peopleNeeded: undefined }),
+    });
+    assert.equal(defaultWorkers.status, 201, JSON.stringify(defaultWorkers.body));
+    assert.equal(defaultWorkers.body.gig.workersNeeded, 1);
 
     const feed = await request("GET", "/api/gigs?limit=100", { token: employer.token });
     assert.ok(feed.body.gigs.some((gig) => gig.id === created.body.gig.id));

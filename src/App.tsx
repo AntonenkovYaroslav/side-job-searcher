@@ -12,7 +12,7 @@ import { CreateGigModal } from "./components/CreateGigModal";
 import { AuthModal } from "./components/AuthModal";
 import { ProfileView } from "./components/ProfileView";
 import { Header, type View } from "./components/Header";
-import { ApiError, api, hasApi, type CreateGigInput } from "./lib/api";
+import { ApiError, api, hasApi, type CreateGigInput, type TelegramStatus } from "./lib/api";
 import { DEMO_GIGS } from "./data/demoGigs";
 import { gigsWord, minutesOf, payPerShift, plural } from "./lib/format";
 import { AlertIcon, CheckIcon, ClockIcon, FilterIcon, PinIcon, TargetIcon } from "./components/icons";
@@ -75,6 +75,10 @@ export default function App() {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [profileLoading, setProfileLoading] = useState(false);
   const [profileError, setProfileError] = useState<string | null>(null);
+  const [telegramStatus, setTelegramStatus] = useState<TelegramStatus | null>(null);
+  const [telegramLink, setTelegramLink] = useState<{ url: string; expiresAt: string } | null>(null);
+  const [telegramError, setTelegramError] = useState<string | null>(null);
+  const [telegramBusy, setTelegramBusy] = useState(false);
 
   const [activeGigId, setActiveGigId] = useState<string | null>(null);
   const [quickRespond, setQuickRespond] = useState(false);
@@ -116,13 +120,27 @@ export default function App() {
     if (!user) return;
     setProfileLoading(true);
     try {
-      const data = await api.profile();
+      const [data, status] = await Promise.all([api.profile(), api.telegramStatus()]);
       setProfile(data);
+      setTelegramStatus(status);
       setProfileError(null);
     } catch (error) {
       setProfileError(describeError(error));
     } finally {
       setProfileLoading(false);
+    }
+  }
+
+  async function handleCreateTelegramLink() {
+    setTelegramBusy(true);
+    setTelegramError(null);
+    try {
+      const link = await api.createTelegramLink();
+      setTelegramLink(link);
+    } catch (error) {
+      setTelegramError(describeError(error));
+    } finally {
+      setTelegramBusy(false);
     }
   }
 
@@ -174,6 +192,7 @@ export default function App() {
     const needle = query.trim().toLowerCase();
     const list = gigs.filter((gig) => {
       if (filters.city !== "any" && gig.city !== filters.city) return false;
+      if (filters.category !== "any" && gig.category !== filters.category) return false;
       if (filters.response === "yes" && !gig.responded) return false;
       if (filters.response === "none" && gig.responded) return false;
       if (!filters.showClosed && gig.closed && !gig.responded) return false;
@@ -638,6 +657,12 @@ export default function App() {
                   onRetry={() => void loadProfile()}
                   onLogout={() => void handleLogout()}
                   onSwitchRole={(role) => void handleSwitchRole(role)}
+                  telegramStatus={telegramStatus}
+                  telegramLink={telegramLink}
+                  telegramError={telegramError}
+                  telegramBusy={telegramBusy}
+                  onCreateTelegramLink={() => void handleCreateTelegramLink()}
+                  onRefreshTelegram={() => void loadProfile()}
                 />
               ) : null}
             </div>

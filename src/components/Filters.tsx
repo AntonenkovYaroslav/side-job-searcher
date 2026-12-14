@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { WORK_CATEGORY_LABEL, type WorkCategory } from "../types";
 import { ChevronDownIcon } from "./icons";
 import { Modal } from "./Modal";
 import { gigsWord } from "../lib/format";
@@ -10,6 +11,7 @@ export type ResponseFilter = "any" | "none" | "yes";
 export interface FilterState {
   payFrom: number | null;
   city: string;
+  category: WorkCategory | "any";
   format: FormatFilter;
   response: ResponseFilter;
   noExperience: boolean;
@@ -21,6 +23,7 @@ export interface FilterState {
 export const DEFAULT_FILTERS: FilterState = {
   payFrom: null,
   city: "any",
+  category: "any",
   format: "any",
   response: "any",
   noExperience: false,
@@ -39,6 +42,7 @@ export function isFilterActive(filters: FilterState): boolean {
   return (
     filters.payFrom !== null ||
     filters.city !== "any" ||
+    filters.category !== "any" ||
     filters.format !== "any" ||
     filters.response !== "any" ||
     filters.noExperience ||
@@ -168,6 +172,28 @@ function FiltersPanel({ value, onChange, onReset, resultCount, closedCount, citi
               <option key={city} value={city}>
                 {city}
               </option>
+            ))}
+          </select>
+          <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-muted">
+            <ChevronDownIcon size={16} />
+          </span>
+        </div>
+      </Fieldset>
+
+      <Fieldset legend="Тип работ">
+        <div className="relative">
+          <label htmlFor="filter-category" className="sr-only">
+            Фильтр по типу работ
+          </label>
+          <select
+            id="filter-category"
+            value={value.category}
+            onChange={(event) => onChange({ category: event.target.value as WorkCategory | "any" })}
+            className="h-11 w-full appearance-none rounded-tile border border-line bg-surface pl-3 pr-9 text-sm text-ink transition-colors hover:border-line-strong focus:border-accent focus:outline-none"
+          >
+            <option value="any">Все типы</option>
+            {(Object.entries(WORK_CATEGORY_LABEL) as [WorkCategory, string][]).map(([category, label]) => (
+              <option key={category} value={category}>{label}</option>
             ))}
           </select>
           <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-muted">
