@@ -21,7 +21,20 @@ export function GigCard({ gig, onOpen, onQuickRespond }: GigCardProps) {
   const extraTags = gig.tags.length - 3;
 
   return (
-    <article className="group flex h-full flex-col rounded-tile border border-line bg-surface p-4 shadow-raise transition-[border-color,box-shadow] duration-200 hover:border-line-strong hover:shadow-lift">
+    <article
+      role="button"
+      tabIndex={0}
+      aria-label={`Открыть подработку: ${gig.title}`}
+      onClick={onOpen}
+      onKeyDown={(event) => {
+        if (event.target !== event.currentTarget) return;
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          onOpen();
+        }
+      }}
+      className="group flex h-full cursor-pointer flex-col rounded-tile border border-line bg-surface p-4 shadow-raise transition-[border-color,box-shadow] duration-200 hover:border-line-strong hover:shadow-lift focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+    >
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <p className="truncate text-2xs font-semibold uppercase tracking-[0.1em] text-muted">
@@ -30,7 +43,10 @@ export function GigCard({ gig, onOpen, onQuickRespond }: GigCardProps) {
           <h3 className="mt-1 [overflow-wrap:anywhere]">
             <button
               type="button"
-              onClick={onOpen}
+              onClick={(event) => {
+                event.stopPropagation();
+                onOpen();
+              }}
               className="card__titlelink text-left text-lg font-semibold leading-snug tracking-[-0.01em] text-ink underline-offset-4 hover:text-accent hover:underline focus-visible:underline"
             >
               {gig.title}
@@ -168,7 +184,10 @@ export function GigCard({ gig, onOpen, onQuickRespond }: GigCardProps) {
       <div className="mt-auto flex items-center gap-2 pt-4">
         <button
           type="button"
-          onClick={onOpen}
+          onClick={(event) => {
+            event.stopPropagation();
+            onOpen();
+          }}
           className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-tile border border-line bg-surface px-3 text-sm font-medium text-ink-soft transition-colors hover:border-line-strong hover:bg-sunken hover:text-ink active:bg-line/60"
         >
           Подробнее
@@ -194,7 +213,10 @@ export function GigCard({ gig, onOpen, onQuickRespond }: GigCardProps) {
         ) : (
           <button
             type="button"
-            onClick={onQuickRespond}
+            onClick={(event) => {
+              event.stopPropagation();
+              onQuickRespond();
+            }}
             className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-tile bg-accent px-3 text-sm font-semibold text-white transition-colors hover:bg-accent-hover active:bg-accent-ink"
           >
             Откликнуться

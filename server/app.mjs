@@ -203,6 +203,7 @@ function validateGigInput(body) {
       "paymentTerms",
       "transportConditions",
       "accessConditions",
+      "date",
       "dayOffset",
       "start",
       "end",
@@ -227,7 +228,33 @@ function validateGigInput(body) {
   const payType = asString(body?.payType);
   const format = asString(body?.format) || "offline";
   const city = asString(body?.city) || "Москва";
-  const dayOffset = Number(body?.dayOffset ?? 0);
+  let dayOffset = Number(body?.dayOffset ?? 0);
+  let selectedDate = null;
+  if (body?.date !== undefined) {
+    const dateValue = asString(body.date);
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateValue);
+    if (!match) {
+      errors.date = "Дата должна быть в формате ГГГГ-ММ-ДД";
+    } else {
+      const [, yearText, monthText, dayText] = match;
+      const year = Number(yearText);
+      const month = Number(monthText);
+      const day = Number(dayText);
+      const date = new Date(year, month - 1, day);
+      if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) {
+        errors.date = "Укажите существующую дату";
+      } else {
+        selectedDate = date;
+        const today = new Date();
+        today.setHours(0, 0, 0, 0);
+        dayOffset = Math.round(
+          (Date.UTC(year, month - 1, day) -
+            Date.UTC(today.getFullYear(), today.getMonth(), today.getDate())) /
+            DAY_MS,
+        );
+      }
+    }
+  }
   const start = asString(body?.start);
   const end = asString(body?.end);
   const place = asString(body?.place);
@@ -262,7 +289,7 @@ function validateGigInput(body) {
     if (value.length > 300) errors[field] = "Условия — до 300 символов";
   }
   if (!Number.isInteger(dayOffset) || dayOffset < 0 || dayOffset > 30) {
-    errors.dayOffset = "Дата: от сегодня до 30 дней вперёд";
+    errors[body?.date === undefined ? "dayOffset" : "date"] = "Дата: от сегодня до 30 дней вперёд";
   }
   if (!TIME.test(start)) errors.start = "Время начала в формате 18:00";
   if (!TIME.test(end)) errors.end = "Время окончания в формате 23:00";
@@ -290,9 +317,9 @@ function validateGigInput(body) {
 
   if (Object.keys(errors).length > 0) return { errors };
 
-  const startsAt = new Date();
+  const startsAt = selectedDate ?? new Date();
   startsAt.setHours(0, 0, 0, 0);
-  startsAt.setDate(startsAt.getDate() + dayOffset);
+  if (!selectedDate) startsAt.setDate(startsAt.getDate() + dayOffset);
   const [hours, minutes] = start.split(":").map(Number);
   startsAt.setHours(hours, minutes, 0, 0);
 
@@ -494,6 +521,81 @@ export function createApp(db) {
       return;
     }
     response.json({ user: publicUser(request.user) });
+  });
+
+  app.get("/api/locations/suggest", async (request, response) => {
+    const query = asString(request.query.q);
+    const city = asString(request.query.city);
+    if (query.length < 3 || query.length > 120 || city.length > 60) {
+      sendError(response, 400, "validation_error", "Укажите запрос от 3 до 120 символов", {
+        q: "Запрос от 3 до 120 символов",
+      });
+      return;
+    }
+
+    const url = new URL("https://photon.komoot.io/api/");
+    url.searchParams.set("q", city ? `${query}, ${city}, Россия` : `${query}, Россия`);
+    url.searchParams.set("lang", "ru");
+    url.searchParams.set("limit", "6");
+    url.searchParams.set("bbox", "19.63,41.18,180,81.86");
+
+    try {
+      const geocoderResponse = await fetch(url, {
+        headers: {
+          "User-Agent": "SmenaJobSearch/1.0 (+https://github.com/AntonenkovYaroslav/side-job-searcher)",
+          "Accept-Language": "ru",
+        },
+        signal: AbortSignal.timeout(6000),
+      });
+      if (!geocoderResponse.ok) {
+        console.error(JSON.stringify({ level: "warn", service: "photon", status: geocoderResponse.status }));
+        sendError(response, 502, "geocoder_unavailable", "Сервис подсказок адресов временно недоступен");
+        return;
+      }
+
+      const data = await geocoderResponse.json();
+      if (!isObject(data) || !Array.isArray(data.features)) {
+        sendError(response, 502, "geocoder_invalid_response", "Сервис адресов вернул некорректный ответ");
+        return;
+      }
+
+      const suggestions = data.features.flatMap((feature) => {
+        if (!isObject(feature) || !isObject(feature.properties)) return [];
+        const properties = feature.properties;
+        const country = asString(properties.country).toLocaleLowerCase("ru-RU");
+        const countryCode = asString(properties.countrycode).toLocaleLowerCase("ru-RU");
+        if (countryCode !== "ru" && country !== "россия" && country !== "russia") return [];
+
+        const street = asString(properties.street);
+        const houseNumber = asString(properties.housenumber);
+        const place = [street, houseNumber].filter(Boolean).join(" ") ||
+          asString(properties.name) ||
+          asString(properties.locality) ||
+          asString(properties.district);
+        const area = asString(properties.district) || asString(properties.suburb);
+        const suggestionCity =
+          asString(properties.city) ||
+          asString(properties.town) ||
+          asString(properties.village) ||
+          asString(properties.municipality) ||
+          asString(properties.locality) ||
+          asString(properties.county);
+        const label = [...new Set([place, area, suggestionCity, asString(properties.state)].filter(Boolean))]
+          .join(", ");
+        return label ? [{ label, place: place || label, area, city: suggestionCity }] : [];
+      });
+
+      response.json({ suggestions });
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          level: "warn",
+          service: "photon",
+          message: error instanceof Error ? error.message : String(error),
+        }),
+      );
+      sendError(response, 502, "geocoder_unavailable", "Не удалось получить подсказки адресов");
+    }
   });
 
   // --- Подработки ---

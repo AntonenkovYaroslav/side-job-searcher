@@ -9,6 +9,7 @@ export type ResponseFilter = "any" | "none" | "yes";
 
 export interface FilterState {
   payFrom: number | null;
+  city: string;
   format: FormatFilter;
   response: ResponseFilter;
   noExperience: boolean;
@@ -19,6 +20,7 @@ export interface FilterState {
 
 export const DEFAULT_FILTERS: FilterState = {
   payFrom: null,
+  city: "any",
   format: "any",
   response: "any",
   noExperience: false,
@@ -36,6 +38,7 @@ export const SORT_LABEL: Record<SortKey, string> = {
 export function isFilterActive(filters: FilterState): boolean {
   return (
     filters.payFrom !== null ||
+    filters.city !== "any" ||
     filters.format !== "any" ||
     filters.response !== "any" ||
     filters.noExperience ||
@@ -65,6 +68,7 @@ type PanelProps = {
   onReset: () => void;
   resultCount: number;
   closedCount: number;
+  cities: string[];
 };
 
 function Fieldset({
@@ -88,7 +92,7 @@ function Fieldset({
   );
 }
 
-function FiltersPanel({ value, onChange, onReset, resultCount, closedCount }: PanelProps) {
+function FiltersPanel({ value, onChange, onReset, resultCount, closedCount, cities }: PanelProps) {
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-2">
@@ -146,6 +150,30 @@ function FiltersPanel({ value, onChange, onReset, resultCount, closedCount }: Pa
         <p className="mt-2 text-2xs leading-snug text-muted">
           Сравниваем сумму за смену, для почасовых — 8 часов.
         </p>
+      </Fieldset>
+
+      <Fieldset legend="Город">
+        <div className="relative">
+          <label htmlFor="filter-city" className="sr-only">
+            Фильтр по городу
+          </label>
+          <select
+            id="filter-city"
+            value={value.city}
+            onChange={(event) => onChange({ city: event.target.value })}
+            className="h-11 w-full appearance-none rounded-tile border border-line bg-surface pl-3 pr-9 text-sm text-ink transition-colors hover:border-line-strong focus:border-accent focus:outline-none"
+          >
+            <option value="any">Все города</option>
+            {cities.map((city) => (
+              <option key={city} value={city}>
+                {city}
+              </option>
+            ))}
+          </select>
+          <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-muted">
+            <ChevronDownIcon size={16} />
+          </span>
+        </div>
       </Fieldset>
 
       <Fieldset legend="Формат">

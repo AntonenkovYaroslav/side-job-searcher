@@ -127,14 +127,16 @@ export function ProfileView({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={onCreate}
-              className="inline-flex h-10 items-center gap-2 rounded-tile bg-accent px-3 text-sm font-semibold text-white transition-colors hover:bg-accent-hover active:bg-accent-ink"
-            >
-              <BriefcaseIcon size={16} />
-              Разместить подработку
-            </button>
+            {isEmployer ? (
+              <button
+                type="button"
+                onClick={onCreate}
+                className="inline-flex h-10 items-center gap-2 rounded-tile bg-accent px-3 text-sm font-semibold text-white transition-colors hover:bg-accent-hover active:bg-accent-ink"
+              >
+                <BriefcaseIcon size={16} />
+                Разместить подработку
+              </button>
+            ) : null}
             <button
               type="button"
               onClick={() => onSwitchRole(isEmployer ? "seeker" : "employer")}

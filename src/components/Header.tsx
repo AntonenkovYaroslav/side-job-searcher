@@ -56,7 +56,7 @@ export function Header({
               </span>
               <input
                 id="search"
-                type="search"
+                type="text"
                 value={query}
                 onChange={(event) => onQueryChange(event.target.value)}
                 placeholder="Курьер, склад, Хамовники…"
@@ -101,15 +101,17 @@ export function Header({
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={onCreate}
-              aria-label="Разместить подработку"
-              className="inline-flex h-11 items-center gap-2 rounded-tile bg-accent px-3 text-sm font-semibold text-white transition-colors hover:bg-accent-hover active:bg-accent-ink sm:px-4"
-            >
-              <PlusIcon size={18} />
-              <span className="hidden sm:inline">Разместить подработку</span>
-            </button>
+            {user?.role !== "seeker" ? (
+              <button
+                type="button"
+                onClick={onCreate}
+                aria-label="Разместить подработку"
+                className="inline-flex h-11 items-center gap-2 rounded-tile bg-accent px-3 text-sm font-semibold text-white transition-colors hover:bg-accent-hover active:bg-accent-ink sm:px-4"
+              >
+                <PlusIcon size={18} />
+                <span className="hidden sm:inline">Разместить подработку</span>
+              </button>
+            ) : null}
           </div>
         </div>
 

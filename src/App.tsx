@@ -165,10 +165,15 @@ export default function App() {
     () => gigs.filter((gig) => gig.closed && !gig.responded).length,
     [gigs],
   );
+  const cities = useMemo(
+    () => [...new Set(gigs.map((gig) => gig.city.trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, "ru")),
+    [gigs],
+  );
 
   const filteredGigs = useMemo(() => {
     const needle = query.trim().toLowerCase();
     const list = gigs.filter((gig) => {
+      if (filters.city !== "any" && gig.city !== filters.city) return false;
       if (filters.response === "yes" && !gig.responded) return false;
       if (filters.response === "none" && gig.responded) return false;
       if (!filters.showClosed && gig.closed && !gig.responded) return false;
@@ -177,7 +182,16 @@ export default function App() {
       if (filters.sameDayPay && !gig.sameDayPay) return false;
       if (filters.payFrom !== null && payPerShift(gig) < filters.payFrom) return false;
       if (needle) {
-        const haystack = [gig.title, gig.employer.name, gig.place, gig.city, ...gig.tags]
+        const haystack = [
+          gig.title,
+          gig.city,
+          gig.place,
+          gig.area,
+          gig.summary,
+          gig.description,
+          gig.employer.name,
+          ...gig.tags,
+        ]
           .join(" ")
           .toLowerCase();
         if (!haystack.includes(needle)) return false;
@@ -230,9 +244,14 @@ export default function App() {
     setAuthOpen(false);
     setProfile(null);
     void loadGigs();
-    if (pendingIntent === "create") setCreating(true);
+    if (pendingIntent === "create" && nextUser.role === "employer") setCreating(true);
     setPendingIntent(null);
-    showToast(`Вы вошли как ${nextUser.name}`);
+    showToast(
+      pendingIntent === "create" && nextUser.role === "seeker"
+        ? "Размещать подработки может только работодатель — смените роль в профиле"
+        : `Вы вошли как ${nextUser.name}`,
+      pendingIntent === "create" && nextUser.role === "seeker" ? "error" : "ok",
+    );
   }
 
   async function handleSwitchRole(role: User["role"]) {
@@ -316,6 +335,11 @@ export default function App() {
   }
 
   async function handleCreate(input: CreateGigInput) {
+    if (!user || user.role === "seeker") {
+      setCreating(false);
+      showToast("Размещать подработки может только работодатель", "error");
+      return;
+    }
     const { gig } = await api.createGig(input);
     setGigs((prev) => [gig, ...prev]);
     setCreating(false);
@@ -362,6 +386,10 @@ export default function App() {
       showToast("Демо-режим: публикация работает только при запущенном сервере", "error");
       return;
     }
+    if (user?.role === "seeker") {
+      showToast("Размещать подработки может только работодатель", "error");
+      return;
+    }
     if (!user) {
       setPendingIntent("create");
       setAuthOpen(true);
@@ -403,6 +431,7 @@ export default function App() {
               onReset={() => setFilters(DEFAULT_FILTERS)}
               resultCount={filteredGigs.length}
               closedCount={closedTotal}
+              cities={cities}
             />
 
             <div>
@@ -625,6 +654,7 @@ export default function App() {
         onReset={() => setFilters(DEFAULT_FILTERS)}
         resultCount={filteredGigs.length}
         closedCount={closedTotal}
+        cities={cities}
       />
 
       {activeGig ? (
@@ -640,7 +670,7 @@ export default function App() {
         />
       ) : null}
 
-      {creating ? (
+      {creating && user?.role !== "seeker" ? (
         <CreateGigModal onClose={() => setCreating(false)} onCreate={handleCreate} />
       ) : null}
 

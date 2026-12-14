@@ -38,6 +38,7 @@ const EMPLOYERS = [
   { key: "poltory", name: "Кофейня «Полторы ложки»", login: "poltory@demo.ru", verified: 1, age: 430 },
   { key: "ryadom", name: "Служба доставки «Рядом»", login: "ryadom@demo.ru", verified: 1, age: 290 },
   { key: "kadr", name: "Продакшн «Кадр за кадром»", login: "kadr@demo.ru", verified: 1, age: 350 },
+  { key: "baltika", name: "Балтийские смены", login: "baltika@demo.ru", verified: 0, age: 18 },
 ];
 
 const WORKERS = [
@@ -439,6 +440,32 @@ const GIGS = [
     contact: { name: "Вера, второй режиссёр", phone: "+7 495 275-39-08", note: "Пишите в Telegram: @kadr_za_kadrom" },
     publishedAgo: 1560,
   },
+  {
+    id: "gig-vyezd-svetlogorsk",
+    employer: "baltika",
+    title: "Помощник на выездной смене в Светлогорске",
+    pay: 2800,
+    payType: "shift",
+    format: "offline",
+    place: "Центральный район",
+    area: "Калининградская область",
+    city: "Светлогорск",
+    dayOffset: 2,
+    start: "09:00",
+    end: "17:00",
+    hours: 8,
+    urgent: false,
+    noExperience: true,
+    sameDayPay: true,
+    tags: ["Выездная смена", "Без опыта", "Транспорт"],
+    summary: "Помочь с подготовкой площадки, трансфер из Калининграда и обед включены.",
+    description:
+      "Нужны два помощника на подготовку площадки в Светлогорске: перенести лёгкий инвентарь, расставить столы и проверить оборудование. Забираем команду у Южного вокзала в Калининграде, обед и обратный трансфер включены.",
+    requirements: ["Пунктуальность", "Готовность к выезду"],
+    schedule: "Через два дня, 09:00–17:00. Сбор у Южного вокзала в Калининграде.",
+    contact: { name: "Ирина, координатор", phone: "+7 4012 00-00-00", note: "Подтвердите участие накануне" },
+    publishedAgo: 90,
+  },
 ];
 
 /** Закрытые смены из прошлого: на них есть подтверждённые выплаты, из них считается репутация. */
@@ -538,8 +565,9 @@ function insertGig(db, employerId, gig, { status = "open", publishedAgo = 120 } 
     `INSERT INTO gigs (id, employer_id, title, pay_amount, pay_unit, format, place, city,
        starts_at, start_time, end_time, hours, schedule, summary, description, requirements, tags,
        urgent, no_experience, same_day_pay, auto_close_on_reply, status,
-       contact_name, contact_phone, contact_note, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       contact_name, contact_phone, contact_note, created_at, area, people_needed,
+       payment_terms, transport_conditions, access_conditions)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     gig.id,
     employerId,
@@ -567,6 +595,11 @@ function insertGig(db, employerId, gig, { status = "open", publishedAgo = 120 } 
     gig.contact.phone,
     gig.contact.note,
     ago(publishedAgo),
+    gig.area ?? "",
+    gig.peopleNeeded ?? 1,
+    gig.paymentTerms ?? "",
+    gig.transportConditions ?? "",
+    gig.accessConditions ?? "",
   );
 }
 
@@ -575,7 +608,7 @@ export function isSeeded(db) {
 }
 
 /**
- * Демо-данные: аккаунты, 15 открытых подработок, закрытые смены из прошлого
+ * Демо-данные: аккаунты, 16 открытых подработок, закрытые смены из прошлого
  * и подтверждённые выплаты, из которых складывается репутация работодателей.
  */
 export function seedDemoData(db) {

@@ -135,12 +135,12 @@ function describeFailure(
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const token = readToken();
-  const idempotent = (init.method ?? "GET").toUpperCase() === "GET";
+  const canRetry = (init.method ?? "GET").toUpperCase() === "GET" && !init.signal;
   let response: Response | null = null;
   let networkError: unknown = null;
 
   // Первый запрос может совпасть с холодным стартом сервера — повторяем чтение один раз.
-  for (let attempt = 0; attempt < (idempotent ? 2 : 1); attempt += 1) {
+  for (let attempt = 0; attempt < (canRetry ? 2 : 1); attempt += 1) {
     try {
       response = await send(path, init, token);
       networkError = null;
@@ -215,11 +215,12 @@ export interface CreateGigInput {
   place: string;
   area?: string;
   city?: string;
+  date?: string;
   peopleNeeded?: number;
   paymentTerms?: string;
   transportConditions?: string;
   accessConditions?: string;
-  dayOffset: number;
+  dayOffset?: number;
   start: string;
   end: string;
   schedule: string;
@@ -234,6 +235,13 @@ export interface CreateGigInput {
   contactName?: string;
   contactPhone?: string;
   contactNote?: string;
+}
+
+export interface LocationSuggestion {
+  label: string;
+  place: string;
+  area: string;
+  city: string;
 }
 
 export const api = {
@@ -288,6 +296,12 @@ export const api = {
 
   listGigs(): Promise<{ gigs: Gig[]; total: number }> {
     return request<{ gigs: Gig[]; total: number }>("/gigs?limit=100");
+  },
+
+  suggestLocations(query: string, city: string, signal?: AbortSignal): Promise<{ suggestions: LocationSuggestion[] }> {
+    const params = new URLSearchParams({ q: query });
+    if (city) params.set("city", city);
+    return request<{ suggestions: LocationSuggestion[] }>(`/locations/suggest?${params.toString()}`, { signal });
   },
 
   createGig(input: CreateGigInput): Promise<{ gig: Gig }> {

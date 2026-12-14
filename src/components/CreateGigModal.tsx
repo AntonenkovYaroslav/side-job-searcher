@@ -1,9 +1,8 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import type { PayType, WorkFormat } from "../types";
-import { ApiError, type CreateGigInput } from "../lib/api";
-import { dateLabel, minutesOf } from "../lib/format";
+import { ApiError, api, type CreateGigInput } from "../lib/api";
 import { Modal } from "./Modal";
-import { ChevronDownIcon, PlusIcon } from "./icons";
+import { PlusIcon } from "./icons";
 
 type CreateGigModalProps = {
   onClose: () => void;
@@ -22,8 +21,9 @@ interface FormState {
   paymentTerms: string;
   transportConditions: string;
   accessConditions: string;
-  dayOffset: number;
-  time: string;
+  date: string;
+  start: string;
+  end: string;
   description: string;
   contact: string;
   urgent: boolean;
@@ -44,8 +44,9 @@ const EMPTY: FormState = {
   paymentTerms: "",
   transportConditions: "",
   accessConditions: "",
-  dayOffset: 0,
-  time: "",
+  date: dateInputValue(new Date()),
+  start: "",
+  end: "",
   description: "",
   contact: "",
   urgent: false,
@@ -55,12 +56,34 @@ const EMPTY: FormState = {
 };
 
 type Errors = Partial<Record<
-  "title" | "pay" | "place" | "area" | "city" | "peopleNeeded" | "paymentTerms" |
-  "transportConditions" | "accessConditions" | "time" | "description",
+  "title" | "pay" | "place" | "area" | "city" | "peopleNeeded" | "date" | "start" | "end" |
+  "paymentTerms" | "transportConditions" | "accessConditions" | "description",
   string
 >>;
 
-const TIME_PATTERN = /^([01]?\d|2[0-3]):[0-5]\d\s*[–-]\s*([01]?\d|2[0-3]):[0-5]\d$/;
+const MAX_SCHEDULE_DAYS = 30;
+
+function dateInputValue(date: Date): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function dateOffsetValue(offset: number): string {
+  const date = new Date();
+  date.setDate(date.getDate() + offset);
+  return dateInputValue(date);
+}
+
+function formatScheduleDate(value: string): string {
+  const [year, month, day] = value.split("-").map(Number);
+  return new Date(year, month - 1, day).toLocaleDateString("ru-RU", {
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+  });
+}
 
 const PAY_TYPES: { value: PayType; label: string }[] = [
   { value: "shift", label: "За смену" },
@@ -87,6 +110,52 @@ export function CreateGigModal({ onClose, onCreate }: CreateGigModalProps) {
   const [errors, setErrors] = useState<Errors>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [suggestions, setSuggestions] = useState<Awaited<ReturnType<typeof api.suggestLocations>>["suggestions"]>([]);
+  const [suggestionsOpen, setSuggestionsOpen] = useState(false);
+  const [suggestionsLoading, setSuggestionsLoading] = useState(false);
+  const [suggestionsError, setSuggestionsError] = useState<string | null>(null);
+  const [activeSuggestion, setActiveSuggestion] = useState(-1);
+
+  useEffect(() => {
+    const query = form.place.trim();
+    if (form.format !== "offline" || query.length < 3) {
+      setSuggestions([]);
+      setSuggestionsOpen(false);
+      setSuggestionsLoading(false);
+      setSuggestionsError(null);
+      return;
+    }
+
+    let active = true;
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => {
+      setSuggestionsLoading(true);
+      setSuggestionsError(null);
+      void api
+        .suggestLocations(query, form.city.trim(), controller.signal)
+        .then((result) => {
+          if (!active) return;
+          setSuggestions(result.suggestions);
+          setSuggestionsOpen(result.suggestions.length > 0);
+          setActiveSuggestion(-1);
+        })
+        .catch((error: unknown) => {
+          if (!active) return;
+          setSuggestions([]);
+          setSuggestionsOpen(false);
+          setSuggestionsError(error instanceof Error ? error.message : "Не удалось загрузить подсказки.");
+        })
+        .finally(() => {
+          if (active) setSuggestionsLoading(false);
+        });
+    }, 350);
+
+    return () => {
+      active = false;
+      window.clearTimeout(timeout);
+      controller.abort();
+    };
+  }, [form.city, form.format, form.place]);
 
   function patch(next: Partial<FormState>) {
     setForm((prev) => ({ ...prev, ...next }));
@@ -94,6 +163,17 @@ export function CreateGigModal({ onClose, onCreate }: CreateGigModalProps) {
 
   function clearError(key: keyof Errors) {
     setErrors((prev) => (prev[key] ? { ...prev, [key]: undefined } : prev));
+  }
+
+  function chooseSuggestion(suggestion: (typeof suggestions)[number]) {
+    patch({
+      place: suggestion.place || suggestion.label,
+      area: suggestion.area,
+      city: suggestion.city || form.city,
+    });
+    clearError("place");
+    setSuggestionsOpen(false);
+    setSuggestionsError(null);
   }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -106,7 +186,16 @@ export function CreateGigModal({ onClose, onCreate }: CreateGigModalProps) {
     const area = form.area.trim();
     const peopleNeeded = Number(form.peopleNeeded);
     const description = form.description.trim();
-    const time = form.time.trim();
+    const start = form.start;
+    const end = form.end;
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const selectedDate = new Date(`${form.date}T00:00:00`);
+    const dayOffset = Math.round(
+      (Date.UTC(selectedDate.getFullYear(), selectedDate.getMonth(), selectedDate.getDate()) -
+        Date.UTC(today.getFullYear(), today.getMonth(), today.getDate())) /
+        (24 * 60 * 60 * 1000),
+    );
 
     if (title.length < 5) next.title = "Название от 5 символов: что именно нужно сделать.";
     if (!Number.isFinite(pay) || pay < 100) next.pay = "Укажите сумму от 100 ₽.";
@@ -114,7 +203,11 @@ export function CreateGigModal({ onClose, onCreate }: CreateGigModalProps) {
     if (!Number.isInteger(peopleNeeded) || peopleNeeded < 1 || peopleNeeded > 100) {
       next.peopleNeeded = "Количество людей от 1 до 100.";
     }
-    if (!TIME_PATTERN.test(time)) next.time = "Формат времени: 18:00–23:00.";
+    if (Number.isNaN(selectedDate.getTime()) || dayOffset < 0 || dayOffset > MAX_SCHEDULE_DAYS) {
+      next.date = "Выберите дату от сегодня до 30 дней вперёд.";
+    }
+    if (!start) next.start = "Укажите время начала.";
+    if (!end) next.end = "Укажите время окончания.";
     if (description.length < 40) next.description = "Опишите задачу подробнее — минимум 40 символов.";
 
     setErrors(next);
@@ -126,10 +219,6 @@ export function CreateGigModal({ onClose, onCreate }: CreateGigModalProps) {
       return;
     }
 
-    const [startRaw, endRaw] = time.split(/[–-]/).map((part) => part.trim());
-    const start = startRaw.padStart(5, "0");
-    const end = endRaw.padStart(5, "0");
-    const durationMinutes = (minutesOf(end) - minutesOf(start) + 24 * 60) % (24 * 60);
     const tags = [
       form.format === "remote" ? "Удалённо" : place,
       form.noExperience ? "Без опыта" : "Нужен опыт",
@@ -151,10 +240,10 @@ export function CreateGigModal({ onClose, onCreate }: CreateGigModalProps) {
         paymentTerms: form.paymentTerms.trim(),
         transportConditions: form.transportConditions.trim(),
         accessConditions: form.accessConditions.trim(),
-        dayOffset: form.dayOffset,
+        date: form.date,
         start,
         end,
-        schedule: `${dateLabel(form.dayOffset)}, ${start}–${end}. Подробности уточняйте в переписке.`,
+        schedule: `${formatScheduleDate(form.date)}, ${start}–${end}. Подробности уточняйте в переписке.`,
         summary: description.length > 140 ? `${description.slice(0, 137).trimEnd()}…` : description,
         description,
         tags,
@@ -169,8 +258,8 @@ export function CreateGigModal({ onClose, onCreate }: CreateGigModalProps) {
         const details = error.details ?? {};
         const fieldErrors: Errors = {};
         for (const key of [
-          "title", "pay", "place", "area", "city", "peopleNeeded", "paymentTerms",
-          "transportConditions", "accessConditions", "description",
+          "title", "pay", "place", "area", "city", "peopleNeeded", "date", "start", "end",
+          "paymentTerms", "transportConditions", "accessConditions", "description",
         ] as const) {
           if (details[key]) fieldErrors[key] = details[key];
         }
@@ -305,17 +394,40 @@ export function CreateGigModal({ onClose, onCreate }: CreateGigModalProps) {
             </div>
           </fieldset>
 
-          <div>
+          <div className="relative">
             <label htmlFor="create-place" className="mb-1 block text-xs font-medium text-ink-soft">
               Район / место {form.format === "offline" ? <span className="text-danger">*</span> : null}
             </label>
             <input
               id="create-place"
+              role="combobox"
+              aria-autocomplete="list"
+              aria-expanded={suggestionsOpen}
+              aria-controls="create-place-suggestions"
+              aria-activedescendant={activeSuggestion >= 0 ? `create-place-option-${activeSuggestion}` : undefined}
               value={form.format === "remote" ? "Удалённо" : form.place}
               disabled={form.format === "remote"}
               onChange={(event) => {
                 patch({ place: event.target.value });
                 clearError("place");
+              }}
+              onFocus={() => {
+                if (suggestions.length > 0) setSuggestionsOpen(true);
+              }}
+              onKeyDown={(event) => {
+                if (!suggestionsOpen || suggestions.length === 0) return;
+                if (event.key === "ArrowDown") {
+                  event.preventDefault();
+                  setActiveSuggestion((index) => (index + 1) % suggestions.length);
+                } else if (event.key === "ArrowUp") {
+                  event.preventDefault();
+                  setActiveSuggestion((index) => (index <= 0 ? suggestions.length - 1 : index - 1));
+                } else if (event.key === "Enter" && activeSuggestion >= 0) {
+                  event.preventDefault();
+                  chooseSuggestion(suggestions[activeSuggestion]);
+                } else if (event.key === "Escape") {
+                  setSuggestionsOpen(false);
+                }
               }}
               placeholder="Центральный район, Светлогорск"
               aria-invalid={errors.place ? "true" : undefined}
@@ -323,6 +435,37 @@ export function CreateGigModal({ onClose, onCreate }: CreateGigModalProps) {
               className={`${fieldClass(Boolean(errors.place))} disabled:cursor-not-allowed disabled:bg-sunken disabled:text-muted`}
             />
             {errors.place ? <ErrorText id="create-place-error">{errors.place}</ErrorText> : null}
+            {suggestionsLoading ? <p className="mt-1 text-xs text-muted">Ищем адреса…</p> : null}
+            {suggestionsError ? <p role="status" className="mt-1 text-xs text-warn">{suggestionsError}</p> : null}
+            {suggestionsOpen ? (
+              <ul
+                id="create-place-suggestions"
+                role="listbox"
+                aria-label="Подсказки адресов"
+                className="absolute z-20 mt-1 max-h-56 w-full overflow-auto rounded-tile border border-line bg-surface p-1 shadow-lift"
+              >
+                {suggestions.map((suggestion, index) => (
+                  <li key={`${suggestion.place}-${suggestion.city}-${index}`}>
+                    <button
+                      id={`create-place-option-${index}`}
+                      type="button"
+                      role="option"
+                      aria-selected={activeSuggestion === index}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => chooseSuggestion(suggestion)}
+                      className={`w-full rounded-[7px] px-3 py-2 text-left text-sm ${
+                        activeSuggestion === index ? "bg-accent-soft text-accent-ink" : "text-ink hover:bg-sunken"
+                      }`}
+                    >
+                      <span className="block font-medium">{suggestion.place || suggestion.label}</span>
+                      <span className="mt-0.5 block text-xs text-muted">
+                        {[suggestion.area, suggestion.city].filter(Boolean).join(", ")}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
           </div>
         </div>
 
@@ -427,47 +570,87 @@ export function CreateGigModal({ onClose, onCreate }: CreateGigModalProps) {
           </div>
         ) : null}
 
+        <div>
+          <label htmlFor="create-date" className="mb-1 block text-xs font-medium text-ink-soft">
+            Дата смены <span className="text-danger">*</span>
+          </label>
+          <input
+            id="create-date"
+            type="date"
+            min={dateInputValue(new Date())}
+            max={dateOffsetValue(MAX_SCHEDULE_DAYS)}
+            value={form.date}
+            onChange={(event) => {
+              patch({ date: event.target.value });
+              clearError("date");
+            }}
+            aria-invalid={errors.date ? "true" : undefined}
+            aria-describedby={errors.date ? "create-date-error" : undefined}
+            className={fieldClass(Boolean(errors.date))}
+          />
+          {errors.date ? <ErrorText id="create-date-error">{errors.date}</ErrorText> : null}
+          <div className="mt-2 flex gap-2">
+            {[
+              { label: "Сегодня", value: dateOffsetValue(0) },
+              { label: "Завтра", value: dateOffsetValue(1) },
+            ].map((option) => (
+              <button
+                key={option.label}
+                type="button"
+                aria-pressed={form.date === option.value}
+                onClick={() => {
+                  patch({ date: option.value });
+                  clearError("date");
+                }}
+                className={`h-8 rounded-pill border px-3 text-xs font-medium ${
+                  form.date === option.value
+                    ? "border-accent bg-accent-soft text-accent-ink"
+                    : "border-line bg-surface text-ink-soft hover:border-line-strong"
+                }`}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
         <div className="grid gap-4 sm:grid-cols-2">
           <div>
-            <label htmlFor="create-day" className="mb-1 block text-xs font-medium text-ink-soft">
-              Дата
+            <label htmlFor="create-start" className="mb-1 block text-xs font-medium text-ink-soft">
+              Начало смены <span className="text-danger">*</span>
             </label>
-            <div className="relative">
-              <select
-                id="create-day"
-                value={form.dayOffset}
-                onChange={(event) => patch({ dayOffset: Number(event.target.value) })}
-                className={`${fieldClass(false)} appearance-none pr-9`}
-              >
-                {Array.from({ length: 7 }, (_, index) => (
-                  <option key={index} value={index}>
-                    {dateLabel(index)}
-                  </option>
-                ))}
-              </select>
-              <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-muted">
-                <ChevronDownIcon size={16} />
-              </span>
-            </div>
+            <input
+              id="create-start"
+              type="time"
+              value={form.start}
+              onChange={(event) => {
+                patch({ start: event.target.value });
+                clearError("start");
+              }}
+              aria-invalid={errors.start ? "true" : undefined}
+              aria-describedby={errors.start ? "create-start-error" : undefined}
+              className={`${fieldClass(Boolean(errors.start))} tnum`}
+            />
+            {errors.start ? <ErrorText id="create-start-error">{errors.start}</ErrorText> : null}
           </div>
 
           <div>
-            <label htmlFor="create-time" className="mb-1 block text-xs font-medium text-ink-soft">
-              Время <span className="text-danger">*</span>
+            <label htmlFor="create-end" className="mb-1 block text-xs font-medium text-ink-soft">
+              Окончание смены <span className="text-danger">*</span>
             </label>
             <input
-              id="create-time"
-              value={form.time}
+              id="create-end"
+              type="time"
+              value={form.end}
               onChange={(event) => {
-                patch({ time: event.target.value });
-                clearError("time");
+                patch({ end: event.target.value });
+                clearError("end");
               }}
-              placeholder="18:00–23:00"
-              aria-invalid={errors.time ? "true" : undefined}
-              aria-describedby={errors.time ? "create-time-error" : undefined}
-              className={`${fieldClass(Boolean(errors.time))} tnum`}
+              aria-invalid={errors.end ? "true" : undefined}
+              aria-describedby={errors.end ? "create-end-error" : undefined}
+              className={`${fieldClass(Boolean(errors.end))} tnum`}
             />
-            {errors.time ? <ErrorText id="create-time-error">{errors.time}</ErrorText> : null}
+            {errors.end ? <ErrorText id="create-end-error">{errors.end}</ErrorText> : null}
           </div>
         </div>
 

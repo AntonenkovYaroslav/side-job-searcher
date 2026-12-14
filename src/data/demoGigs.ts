@@ -12,6 +12,8 @@ type DemoRow = {
   payType: PayType;
   format: WorkFormat;
   place: string;
+  area?: string;
+  city?: string;
   dayOffset: number;
   start: string;
   end: string;
@@ -43,6 +45,7 @@ const EMPLOYERS: Employer[] = [
   { id: 12, name: "Кофейня «Полторы ложки»", city: "Москва", verified: true, confirmedPayouts: 1, closedGigs: 1, isNewAccount: false, createdAt: "2024-10-04T09:00:00.000Z" },
   { id: 13, name: "Служба доставки «Рядом»", city: "Москва", verified: true, confirmedPayouts: 0, closedGigs: 0, isNewAccount: false, createdAt: "2025-02-21T09:00:00.000Z" },
   { id: 14, name: "Продакшн «Кадр за кадром»", city: "Москва", verified: true, confirmedPayouts: 0, closedGigs: 0, isNewAccount: false, createdAt: "2024-12-23T09:00:00.000Z" },
+  { id: 15, name: "Балтийские смены", city: "Светлогорск", verified: false, confirmedPayouts: 0, closedGigs: 0, isNewAccount: true, createdAt: "2026-11-26T09:00:00.000Z" },
 ];
 
 const ROWS: DemoRow[] = [
@@ -61,12 +64,13 @@ const ROWS: DemoRow[] = [
   { id: "demo-velokurier", employerId: 13, title: "Велокурьер на день", pay: 600, payType: "hour", format: "offline", place: "Сокольники", dayOffset: 0, start: "11:00", end: "20:00", hours: 9, urgent: true, noExperience: true, sameDayPay: true, autoCloseOnReply: true, tags: ["Курьер", "Велосипед", "Бонусы"], summary: "Девять часов доставок на своём велосипеде, бонус за 20 заказов — 800 ₽.", applicationsCount: 0, minutesAgo: 560 },
   { id: "demo-pomoshchnik-semki", employerId: 14, title: "Помощник на съёмочной площадке", pay: 2600, payType: "shift", format: "offline", place: "Даниловский", dayOffset: 5, start: "08:00", end: "19:00", hours: 11, urgent: false, noExperience: true, sameDayPay: false, autoCloseOnReply: false, tags: ["Съёмки", "Смена 11 часов", "Без опыта"], summary: "Одиннадцать часов на площадке рекламного ролика: реквизит, свет, обеды.", applicationsCount: 0, minutesAgo: 600 },
   { id: "demo-promouter", employerId: 9, title: "Промоутер на выходные", pay: 1800, payType: "shift", format: "offline", place: "Тверская", dayOffset: 4, start: "12:00", end: "18:00", hours: 6, urgent: false, noExperience: true, sameDayPay: true, autoCloseOnReply: false, tags: ["Промо", "Выходные", "Без опыта"], summary: "Раздача листовок у метро и консультация прохожих, два дня по шесть часов.", applicationsCount: 0, minutesAgo: 660 },
+  { id: "demo-vyezd-svetlogorsk", employerId: 15, title: "Помощник на выездной смене в Светлогорске", pay: 2800, payType: "shift", format: "offline", place: "Центральный район", area: "Калининградская область", city: "Светлогорск", dayOffset: 2, start: "09:00", end: "17:00", hours: 8, urgent: false, noExperience: true, sameDayPay: true, autoCloseOnReply: false, tags: ["Выездная смена", "Без опыта", "Транспорт"], summary: "Помочь с подготовкой площадки, трансфер из Калининграда и обед включены.", applicationsCount: 0, minutesAgo: 90 },
 ];
 
 export const DEMO_GIGS: Gig[] = ROWS.map(({ minutesAgo, employerId, ...row }) => ({
   ...row,
-  area: "",
-  city: "Москва",
+  area: row.area ?? "",
+  city: row.city ?? "Москва",
   peopleNeeded: 1,
   paymentTerms: "",
   transportConditions: "",

@@ -64,6 +64,16 @@ function gigPayload(overrides = {}) {
   };
 }
 
+function dateInputAfter(dayOffset) {
+  const date = new Date();
+  date.setDate(date.getDate() + dayOffset);
+  return [
+    date.getFullYear(),
+    String(date.getMonth() + 1).padStart(2, "0"),
+    String(date.getDate()).padStart(2, "0"),
+  ].join("-");
+}
+
 test("healthz отвечает и база на месте", async () => {
   const { request, close } = await startServer();
   try {
@@ -71,6 +81,65 @@ test("healthz отвечает и база на месте", async () => {
     assert.equal(response.status, 200);
     assert.equal(response.body.status, "ok");
   } finally {
+    await close();
+  }
+});
+
+test("подсказки адресов передают поиск Photon и возвращают только адреса России", async () => {
+  const { request, close } = await startServer();
+  const originalFetch = globalThis.fetch;
+  let geocoderUrl;
+  let geocoderHeaders;
+  globalThis.fetch = async (input, init) => {
+    if (String(input).startsWith("https://photon.komoot.io/")) {
+      geocoderUrl = new URL(String(input));
+      geocoderHeaders = new Headers(init?.headers);
+      return new Response(
+        JSON.stringify({
+          features: [
+            {
+              properties: {
+                country: "Россия",
+                countrycode: "RU",
+                street: "Ленина",
+                housenumber: "10",
+                district: "Центральный район",
+                city: "Светлогорск",
+                state: "Калининградская область",
+              },
+            },
+            { properties: { country: "Польша", countrycode: "PL", city: "Гданьск", name: "Центр" } },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    return originalFetch(input, init);
+  };
+
+  try {
+    const response = await request(
+      "GET",
+      `/api/locations/suggest?q=${encodeURIComponent("Центральный")}&city=${encodeURIComponent("Светлогорск")}`,
+    );
+    assert.equal(response.status, 200);
+    assert.equal(response.body.suggestions.length, 1);
+    assert.deepEqual(response.body.suggestions[0], {
+      label: "Ленина 10, Центральный район, Светлогорск, Калининградская область",
+      place: "Ленина 10",
+      area: "Центральный район",
+      city: "Светлогорск",
+    });
+    assert.equal(geocoderUrl.searchParams.get("lang"), "ru");
+    assert.equal(geocoderUrl.searchParams.get("limit"), "6");
+    assert.match(geocoderUrl.searchParams.get("bbox"), /^19\.63,/);
+    assert.equal(geocoderUrl.searchParams.get("q"), "Центральный, Светлогорск, Россия");
+    assert.match(geocoderHeaders.get("user-agent"), /SmenaJobSearch/);
+
+    const invalid = await request("GET", "/api/locations/suggest?q=x");
+    assert.equal(invalid.status, 400);
+  } finally {
+    globalThis.fetch = originalFetch;
     await close();
   }
 });
@@ -140,14 +209,14 @@ test("вход демо-аккаунтом, неверный пароль и в�
   }
 });
 
-test("лента отдаёт 15 открытых подработок с репутацией работодателя", async () => {
+test("лента отдаёт открытые подработки разных городов с репутацией работодателя", async () => {
   const { request, close } = await startServer();
   try {
     const anonymous = await request("GET", "/api/gigs");
     assert.equal(anonymous.status, 200);
-    assert.equal(anonymous.body.total, 21);
+    assert.equal(anonymous.body.total, 22);
     const open = anonymous.body.gigs.filter((gig) => !gig.closed);
-    assert.equal(open.length, 15);
+    assert.equal(open.length, 16);
     assert.equal(open.every((gig) => gig.responded === false), true);
 
     const kurier = anonymous.body.gigs.find((gig) => gig.id === "gig-kurier-vecher");
@@ -157,10 +226,13 @@ test("лента отдаёт 15 открытых подработок с реп
     assert.equal(kurier.autoCloseOnReply, true);
     assert.equal(kurier.isOwner, false);
     assert.deepEqual(kurier.contact.phone, "+7 495 120-45-18");
+    const svetlogorsk = anonymous.body.gigs.find((gig) => gig.id === "gig-vyezd-svetlogorsk");
+    assert.equal(svetlogorsk.city, "Светлогорск");
+    assert.equal(svetlogorsk.area, "Калининградская область");
 
     const { token } = await login(request, "seeker@demo.ru");
     const withUser = await request("GET", "/api/gigs", { token });
-    assert.equal(withUser.body.gigs.length, 21);
+    assert.equal(withUser.body.gigs.length, 22);
 
     const page = await request("GET", "/api/gigs?limit=5&offset=5");
     assert.equal(page.body.gigs.length, 5);
@@ -284,6 +356,33 @@ test("публикация: доступна любому вошедшему, в
     const badJson = await request("POST", "/api/gigs", { token: employer.token, raw: "{oops" });
     assert.equal(badJson.status, 400);
     assert.equal(badJson.body.error.code, "invalid_json");
+  } finally {
+    await close();
+  }
+});
+
+test("создание смены принимает дату календаря и сохраняет локальное время", async () => {
+  const { request, close, db } = await startServer();
+  try {
+    const employer = await login(request, "employer@demo.ru");
+    const date = dateInputAfter(4);
+    const created = await request("POST", "/api/gigs", {
+      token: employer.token,
+      body: gigPayload({ title: "Смена в выбранную дату", date, city: "Светлогорск", start: "09:30" }),
+    });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    assert.equal(created.body.gig.dayOffset, 4);
+    assert.equal(created.body.gig.city, "Светлогорск");
+
+    const stored = db.prepare("SELECT starts_at FROM gigs WHERE id = ?").get(created.body.gig.id);
+    assert.equal(stored.starts_at, new Date(`${date}T09:30:00`).toISOString());
+
+    const invalid = await request("POST", "/api/gigs", {
+      token: employer.token,
+      body: gigPayload({ title: "Смена с некорректной датой", date: "2026-02-31" }),
+    });
+    assert.equal(invalid.status, 400);
+    assert.ok(invalid.body.error.details.date);
   } finally {
     await close();
   }
