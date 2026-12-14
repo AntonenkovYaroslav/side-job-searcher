@@ -58,7 +58,8 @@ export function GigCard({ gig, onOpen, onQuickRespond }: GigCardProps) {
             <CheckIcon size={11} />
             Проверен
           </span>
-        ) : gig.employer.isNewAccount ? (
+        ) : null}
+        {gig.employer.isNewAccount ? (
           <span className="inline-flex items-center gap-1 rounded-pill bg-warn-soft px-1.5 py-0.5 font-medium text-warn">
             Новый аккаунт
           </span>
@@ -74,6 +75,11 @@ export function GigCard({ gig, onOpen, onQuickRespond }: GigCardProps) {
             {plural(gig.employer.closedGigs, "задача закрыта", "задачи закрыто", "задач закрыто")}
           </span>
         ) : null}
+        {gig.employer.reputationWarning ? (
+          <span className="font-medium text-warn">
+            · {gig.employer.uniqueWorkersCount ?? 0} уник. исполнителей
+          </span>
+        ) : null}
         <span>· {timeAgo(gig.publishedAt)}</span>
       </p>
 
@@ -82,13 +88,18 @@ export function GigCard({ gig, onOpen, onQuickRespond }: GigCardProps) {
           <PinIcon size={14} />
         </span>
         <span className="truncate">
-          {gig.format === "remote" ? "Удалённо" : `${gig.place}, ${gig.city}`}
+          {gig.format === "remote"
+            ? "Удалённо"
+            : `${gig.area ? `${gig.area}, ` : ""}${gig.place}, ${gig.city}`}
         </span>
         <span className="text-line-strong" aria-hidden="true">
           ·
         </span>
         <span className="shrink-0">{gig.format === "remote" ? "удалённый формат" : "офлайн"}</span>
       </div>
+      {gig.peopleNeeded > 1 ? (
+        <p className="mt-2 text-xs font-medium text-ink-soft">Нужно людей: {gig.peopleNeeded}</p>
+      ) : null}
 
       <div className="mt-3 flex items-stretch rounded-tile border border-line/70 bg-sunken/70">
         <div className="flex min-w-0 flex-1 flex-col justify-center px-3 py-2">

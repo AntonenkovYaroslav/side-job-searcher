@@ -17,6 +17,7 @@ import { nowIso, transaction } from "./db.mjs";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const NEW_ACCOUNT_DAYS = 30;
+const LOW_HISTORY_WORKERS = 3;
 const GIG_LIMIT = { newAccount: 3, regular: 25 };
 const PAY_TYPES = ["shift", "hour", "task"];
 const FORMATS = ["offline", "remote"];
@@ -74,7 +75,19 @@ const GIG_SELECT = `
   SELECT g.*, u.name AS employer_name, u.city AS employer_city, u.verified AS employer_verified,
          u.created_at AS employer_created_at,
          (SELECT COUNT(DISTINCT p.worker_id) FROM payouts p
-            WHERE p.employer_id = u.id AND p.status = 'confirmed_by_worker') AS confirmed_payouts,
+            JOIN gigs paid_gig ON paid_gig.id = p.gig_id
+           WHERE p.employer_id = u.id AND p.status = 'confirmed_by_worker'
+             AND datetime(p.employer_marked_paid_at) >=
+                 datetime(paid_gig.starts_at, printf('+%f hours', paid_gig.hours))) AS confirmed_payouts,
+         (SELECT COUNT(*) - COUNT(DISTINCT p.worker_id) FROM payouts p
+            WHERE p.employer_id = u.id AND p.status = 'confirmed_by_worker') AS repeated_payouts,
+         (SELECT COUNT(*) FROM payouts p
+            JOIN gigs paid_gig ON paid_gig.id = p.gig_id
+           WHERE p.employer_id = u.id
+             AND datetime(p.employer_marked_paid_at) <
+                 datetime(paid_gig.starts_at, printf('+%f hours', paid_gig.hours))) AS quick_payouts,
+         (SELECT COUNT(*) FROM payouts p
+           WHERE p.employer_id = u.id AND p.worker_id = u.id) AS self_payouts,
          (SELECT COUNT(*) FROM gigs closed WHERE closed.employer_id = u.id AND closed.status = 'closed') AS closed_gigs,
          (SELECT COUNT(*) FROM applications a WHERE a.gig_id = g.id AND a.status <> 'withdrawn') AS applications_count
     FROM gigs g JOIN users u ON u.id = g.employer_id`;
@@ -89,15 +102,29 @@ function publicGig(row, { user, application } = {}) {
       city: row.employer_city,
       verified: Boolean(row.employer_verified),
       confirmedPayouts: row.confirmed_payouts,
+      uniqueWorkersCount: row.confirmed_payouts,
       closedGigs: row.closed_gigs,
       isNewAccount: isNewAccount(row.employer_created_at),
+      repeatedPayouts: row.repeated_payouts,
+      quickPayouts: row.quick_payouts,
+      selfPayouts: row.self_payouts,
+      reputationWarning:
+        row.confirmed_payouts < LOW_HISTORY_WORKERS ||
+        row.repeated_payouts > 0 ||
+        row.quick_payouts > 0 ||
+        row.self_payouts > 0,
       createdAt: row.employer_created_at,
     },
     pay: row.pay_amount,
     payType: row.pay_unit,
     format: row.format,
     place: row.place,
+    area: row.area,
     city: row.city,
+    peopleNeeded: row.people_needed,
+    paymentTerms: row.payment_terms,
+    transportConditions: row.transport_conditions,
+    accessConditions: row.access_conditions,
     dayOffset: dayOffsetOf(row.starts_at),
     start: row.start_time,
     end: row.end_time,
@@ -170,7 +197,12 @@ function validateGigInput(body) {
       "payType",
       "format",
       "place",
+      "area",
       "city",
+      "peopleNeeded",
+      "paymentTerms",
+      "transportConditions",
+      "accessConditions",
       "dayOffset",
       "start",
       "end",
@@ -199,6 +231,11 @@ function validateGigInput(body) {
   const start = asString(body?.start);
   const end = asString(body?.end);
   const place = asString(body?.place);
+  const area = asString(body?.area);
+  const peopleNeeded = Number(body?.peopleNeeded ?? 1);
+  const paymentTerms = asString(body?.paymentTerms);
+  const transportConditions = asString(body?.transportConditions);
+  const accessConditions = asString(body?.accessConditions);
   const schedule = asString(body?.schedule);
   const summary = asString(body?.summary);
   const description = asString(body?.description);
@@ -213,6 +250,17 @@ function validateGigInput(body) {
     errors.place = "Укажите район";
   }
   if (city.length > 60) errors.city = "Город слишком длинный";
+  if (area.length > 120) errors.area = "Район или направление — до 120 символов";
+  if (!Number.isInteger(peopleNeeded) || peopleNeeded < 1 || peopleNeeded > 100) {
+    errors.peopleNeeded = "Количество людей от 1 до 100";
+  }
+  for (const [field, value] of [
+    ["paymentTerms", paymentTerms],
+    ["transportConditions", transportConditions],
+    ["accessConditions", accessConditions],
+  ]) {
+    if (value.length > 300) errors[field] = "Условия — до 300 символов";
+  }
   if (!Number.isInteger(dayOffset) || dayOffset < 0 || dayOffset > 30) {
     errors.dayOffset = "Дата: от сегодня до 30 дней вперёд";
   }
@@ -255,7 +303,12 @@ function validateGigInput(body) {
       payType,
       format,
       place: format === "remote" ? "Удалённо" : place,
+      area,
       city,
+      peopleNeeded,
+      paymentTerms,
+      transportConditions,
+      accessConditions,
       dayOffset,
       start,
       end,
@@ -287,7 +340,10 @@ export function ownGigsWithApplications(db, user) {
               w.id AS worker_id, w.name AS worker_name, w.login AS worker_login,
               w.city AS worker_city, w.verified AS worker_verified, w.created_at AS worker_created_at,
               p.id AS payout_id, p.amount AS payout_amount, p.status AS payout_status,
-              p.worker_confirmed_at AS payout_confirmed_at
+              p.employer_marked_paid_at AS payout_claimed_at,
+              p.worker_confirmed_at AS payout_confirmed_at,
+              CASE WHEN p.id IS NOT NULL AND datetime(p.employer_marked_paid_at) <
+                datetime(g.starts_at, printf('+%f hours', g.hours)) THEN 1 ELSE 0 END AS payout_too_fast
          FROM applications a
          JOIN users w ON w.id = a.worker_id
          JOIN gigs g ON g.id = a.gig_id
@@ -319,7 +375,9 @@ export function ownGigsWithApplications(db, user) {
               id: application.payout_id,
               amount: application.payout_amount,
               status: application.payout_status,
+              claimedAt: application.payout_claimed_at,
               confirmedAt: application.payout_confirmed_at,
+              tooFast: Boolean(application.payout_too_fast),
             }
           : null,
       })),
@@ -502,8 +560,9 @@ export function createApp(db) {
       `INSERT INTO gigs (id, employer_id, title, pay_amount, pay_unit, format, place, city,
          starts_at, start_time, end_time, hours, schedule, summary, description, requirements, tags,
          urgent, no_experience, same_day_pay, auto_close_on_reply, status,
-         contact_name, contact_phone, contact_note, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?)`,
+         contact_name, contact_phone, contact_note, created_at, area, people_needed,
+         payment_terms, transport_conditions, access_conditions)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       id,
       request.user.id,
@@ -530,6 +589,11 @@ export function createApp(db) {
       value.contactPhone,
       value.contactNote,
       nowIso(),
+      value.area,
+      value.peopleNeeded,
+      value.paymentTerms,
+      value.transportConditions,
+      value.accessConditions,
     );
 
     const row = db.prepare(`${GIG_SELECT} WHERE g.id = ?`).get(id);
@@ -623,6 +687,104 @@ export function createApp(db) {
     response.json({ gig: publicGig(row, { user: request.user }) });
   });
 
+  app.post("/api/gigs/:id/payout", requireRole("employer"), (request, response) => {
+    if (!isObject(request.body)) {
+      sendError(response, 400, "validation_error", "Ожидается JSON-объект");
+      return;
+    }
+    const errors = {};
+    checkUnknownFields(request.body, ["workerId"], errors);
+    const workerId = Number(request.body.workerId);
+    if (!Number.isInteger(workerId) || workerId < 1) errors.workerId = "Укажите исполнителя";
+    if (Object.keys(errors).length > 0) {
+      sendError(response, 400, "validation_error", "Проверьте поля запроса", errors);
+      return;
+    }
+
+    const gig = db.prepare("SELECT id, employer_id, pay_amount FROM gigs WHERE id = ?").get(request.params.id);
+    if (!gig) {
+      sendError(response, 404, "not_found", "Подработка не найдена");
+      return;
+    }
+    if (gig.employer_id !== request.user.id) {
+      sendError(response, 403, "forbidden", "Отметить выплату может только автор подработки");
+      return;
+    }
+    if (workerId === gig.employer_id) {
+      sendError(response, 400, "self_payout", "Нельзя отметить выплату самому себе");
+      return;
+    }
+    const application = db
+      .prepare("SELECT id FROM applications WHERE gig_id = ? AND worker_id = ? AND status <> 'withdrawn'")
+      .get(gig.id, workerId);
+    if (!application) {
+      sendError(response, 404, "application_not_found", "Активный отклик исполнителя не найден");
+      return;
+    }
+    if (db.prepare("SELECT id FROM payouts WHERE gig_id = ? AND worker_id = ?").get(gig.id, workerId)) {
+      sendError(response, 409, "payout_already_claimed", "Выплата по этой подработке уже отмечена");
+      return;
+    }
+
+    const claimedAt = nowIso();
+    const payoutId = transaction(db, () => {
+      const result = db
+        .prepare(
+          `INSERT INTO payouts (gig_id, employer_id, worker_id, amount, employer_marked_paid_at, status)
+           VALUES (?, ?, ?, ?, ?, 'claimed_by_employer')`,
+        )
+        .run(gig.id, gig.employer_id, workerId, gig.pay_amount, claimedAt);
+      return Number(result.lastInsertRowid);
+    });
+    response.status(201).json({
+      payout: {
+        id: payoutId,
+        amount: gig.pay_amount,
+        status: "claimed_by_employer",
+        claimedAt,
+        confirmedAt: null,
+      },
+    });
+  });
+
+  app.post("/api/gigs/:id/payout/confirm", requireRole("seeker"), (request, response) => {
+    const payout = db
+      .prepare(
+        `SELECT p.id, p.amount, p.status, p.employer_marked_paid_at, p.worker_confirmed_at,
+                g.starts_at, g.hours
+           FROM payouts p JOIN gigs g ON g.id = p.gig_id
+          WHERE p.gig_id = ? AND p.worker_id = ?`,
+      )
+      .get(request.params.id, request.user.id);
+    if (!payout) {
+      sendError(response, 404, "not_found", "Отмеченная выплата не найдена");
+      return;
+    }
+    if (payout.status === "confirmed_by_worker") {
+      sendError(response, 409, "payout_already_confirmed", "Получение выплаты уже подтверждено");
+      return;
+    }
+
+    const confirmedAt = nowIso();
+    db.prepare(
+      `UPDATE payouts
+          SET status = 'confirmed_by_worker', worker_confirmed_at = ?
+        WHERE id = ? AND worker_id = ? AND status = 'claimed_by_employer'`,
+    ).run(confirmedAt, payout.id, request.user.id);
+    response.json({
+      payout: {
+        id: payout.id,
+        amount: payout.amount,
+        status: "confirmed_by_worker",
+        claimedAt: payout.employer_marked_paid_at,
+        confirmedAt,
+        tooFast:
+          new Date(payout.employer_marked_paid_at).getTime() <
+          new Date(payout.starts_at).getTime() + payout.hours * 60 * 60 * 1000,
+      },
+    });
+  });
+
   // --- Профиль ---
   app.post("/api/profile/role", requireUser, (request, response) => {
     const role = request.body?.role;
@@ -644,10 +806,14 @@ export function createApp(db) {
           `SELECT a.id AS application_id, a.status AS application_status, a.message,
                   a.created_at AS applied_at,
                   g.id, g.title, g.pay_amount, g.pay_unit, g.format, g.place, g.city, g.starts_at,
+                  g.area, g.people_needed, g.payment_terms, g.transport_conditions, g.access_conditions,
                   g.start_time, g.end_time, g.hours, g.status, g.auto_close_on_reply,
                   e.name AS employer_name,
                   p.id AS payout_id, p.amount AS payout_amount, p.status AS payout_status,
-                  p.worker_confirmed_at AS payout_confirmed_at
+                  p.employer_marked_paid_at AS payout_claimed_at,
+                  p.worker_confirmed_at AS payout_confirmed_at,
+                  CASE WHEN p.id IS NOT NULL AND datetime(p.employer_marked_paid_at) <
+                    datetime(g.starts_at, printf('+%f hours', g.hours)) THEN 1 ELSE 0 END AS payout_too_fast
              FROM applications a
              JOIN gigs g ON g.id = a.gig_id
              JOIN users e ON e.id = g.employer_id
@@ -675,7 +841,9 @@ export function createApp(db) {
                 id: row.payout_id,
                 amount: row.payout_amount,
                 status: row.payout_status,
+                claimedAt: row.payout_claimed_at,
                 confirmedAt: row.payout_confirmed_at,
+                tooFast: Boolean(row.payout_too_fast),
               }
             : null,
           gig: {
@@ -686,7 +854,12 @@ export function createApp(db) {
             payType: row.pay_unit,
             format: row.format,
             place: row.place,
+            area: row.area,
             city: row.city,
+            peopleNeeded: row.people_needed,
+            paymentTerms: row.payment_terms,
+            transportConditions: row.transport_conditions,
+            accessConditions: row.access_conditions,
             dayOffset: dayOffsetOf(row.starts_at),
             start: row.start_time,
             end: row.end_time,

@@ -65,7 +65,12 @@ const ROWS: DemoRow[] = [
 
 export const DEMO_GIGS: Gig[] = ROWS.map(({ minutesAgo, employerId, ...row }) => ({
   ...row,
+  area: "",
   city: "Москва",
+  peopleNeeded: 1,
+  paymentTerms: "",
+  transportConditions: "",
+  accessConditions: "",
   employer:
     EMPLOYERS.find((item) => item.id === employerId) ??
     ({ id: employerId, name: "Демо-работодатель", city: "Москва", verified: false, confirmedPayouts: 0, closedGigs: 0, isNewAccount: false, createdAt: new Date().toISOString() } as Employer),

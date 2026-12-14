@@ -67,7 +67,12 @@ export function GigModal({
         </span>
         {gig.format === "offline" ? (
           <span className="inline-flex items-center gap-1 rounded-pill bg-sunken px-2 py-0.5 text-2xs font-medium text-ink-soft">
-            {gig.place}, {gig.city}
+            {gig.area ? `${gig.area}, ` : ""}{gig.place}, {gig.city}
+          </span>
+        ) : null}
+        {gig.peopleNeeded > 1 ? (
+          <span className="rounded-pill bg-sunken px-2 py-0.5 text-2xs font-medium text-ink-soft">
+            Нужно людей: {gig.peopleNeeded}
           </span>
         ) : null}
         {gig.urgent ? (
@@ -123,6 +128,24 @@ export function GigModal({
         </div>
       </div>
 
+      {gig.format === "offline" &&
+      (gig.paymentTerms || gig.transportConditions || gig.accessConditions) ? (
+        <section className="mt-4 rounded-tile border border-line bg-canvas/60 p-3">
+          <h3 className="text-xs font-semibold uppercase tracking-[0.1em] text-muted">Условия смены</h3>
+          <dl className="mt-2 space-y-1.5 text-sm">
+            {gig.paymentTerms ? (
+              <div><dt className="inline font-medium text-ink">Оплата: </dt><dd className="inline text-ink-soft">{gig.paymentTerms}</dd></div>
+            ) : null}
+            {gig.transportConditions ? (
+              <div><dt className="inline font-medium text-ink">Транспорт: </dt><dd className="inline text-ink-soft">{gig.transportConditions}</dd></div>
+            ) : null}
+            {gig.accessConditions ? (
+              <div><dt className="inline font-medium text-ink">Доступ: </dt><dd className="inline text-ink-soft">{gig.accessConditions}</dd></div>
+            ) : null}
+          </dl>
+        </section>
+      ) : null}
+
       <section className="mt-4 rounded-tile border border-line bg-canvas/60 p-3">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="min-w-0">
@@ -137,20 +160,25 @@ export function GigModal({
               <CheckIcon size={12} />
               Проверен
             </span>
-          ) : employer.isNewAccount ? (
-            <span className="rounded-pill bg-warn-soft px-2 py-0.5 text-2xs font-semibold text-warn">
-              Новый аккаунт
-            </span>
           ) : null}
         </div>
+        {employer.isNewAccount || employer.reputationWarning ? (
+          <p className="mt-2 rounded-tile border border-warn/30 bg-warn-soft px-2.5 py-2 text-xs leading-relaxed text-warn">
+            {employer.isNewAccount ? "Новый аккаунт. " : ""}
+            Мало подтверждённой истории: {employer.uniqueWorkersCount ?? employer.confirmedPayouts} уникальных исполнителей.
+            {(employer.repeatedPayouts ?? 0) > 0 || (employer.quickPayouts ?? 0) > 0 || (employer.selfPayouts ?? 0) > 0
+              ? ` Есть подозрительные отметки: повторные выплаты — ${employer.repeatedPayouts ?? 0}, слишком ранние — ${employer.quickPayouts ?? 0}, самовыплаты — ${employer.selfPayouts ?? 0}.`
+              : ""}
+          </p>
+        ) : null}
         <dl className="mt-3 grid grid-cols-2 gap-2">
           <div className="rounded-tile bg-surface px-2.5 py-2">
-            <dt className="text-2xs text-muted">Подтверждённые выплаты</dt>
+            <dt className="text-2xs text-muted">Уникальных исполнителей с выплатой</dt>
             <dd className="tnum mt-0.5 text-sm font-semibold text-ink">
-              {employer.confirmedPayouts}{" "}
+              {employer.uniqueWorkersCount ?? employer.confirmedPayouts}{" "}
               <span className="text-xs font-normal text-muted">
-                {payoutsWord(employer.confirmedPayouts)} ·{" "}
-                {plural(employer.confirmedPayouts, "исполнитель", "исполнителя", "исполнителей")}
+                {payoutsWord(employer.uniqueWorkersCount ?? employer.confirmedPayouts)} ·{" "}
+                {plural(employer.uniqueWorkersCount ?? employer.confirmedPayouts, "исполнитель", "исполнителя", "исполнителей")}
               </span>
             </dd>
           </div>

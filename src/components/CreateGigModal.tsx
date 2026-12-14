@@ -16,6 +16,12 @@ interface FormState {
   payType: PayType;
   format: WorkFormat;
   place: string;
+  area: string;
+  city: string;
+  peopleNeeded: string;
+  paymentTerms: string;
+  transportConditions: string;
+  accessConditions: string;
   dayOffset: number;
   time: string;
   description: string;
@@ -32,6 +38,12 @@ const EMPTY: FormState = {
   payType: "shift",
   format: "offline",
   place: "",
+  area: "",
+  city: "Калининград",
+  peopleNeeded: "1",
+  paymentTerms: "",
+  transportConditions: "",
+  accessConditions: "",
   dayOffset: 0,
   time: "",
   description: "",
@@ -42,7 +54,11 @@ const EMPTY: FormState = {
   autoCloseOnReply: false,
 };
 
-type Errors = Partial<Record<"title" | "pay" | "place" | "time" | "description", string>>;
+type Errors = Partial<Record<
+  "title" | "pay" | "place" | "area" | "city" | "peopleNeeded" | "paymentTerms" |
+  "transportConditions" | "accessConditions" | "time" | "description",
+  string
+>>;
 
 const TIME_PATTERN = /^([01]?\d|2[0-3]):[0-5]\d\s*[–-]\s*([01]?\d|2[0-3]):[0-5]\d$/;
 
@@ -87,12 +103,17 @@ export function CreateGigModal({ onClose, onCreate }: CreateGigModalProps) {
     const title = form.title.trim();
     const pay = Number(form.pay);
     const place = form.place.trim();
+    const area = form.area.trim();
+    const peopleNeeded = Number(form.peopleNeeded);
     const description = form.description.trim();
     const time = form.time.trim();
 
     if (title.length < 5) next.title = "Название от 5 символов: что именно нужно сделать.";
     if (!Number.isFinite(pay) || pay < 100) next.pay = "Укажите сумму от 100 ₽.";
     if (form.format === "offline" && place.length < 2) next.place = "Укажите район и город.";
+    if (!Number.isInteger(peopleNeeded) || peopleNeeded < 1 || peopleNeeded > 100) {
+      next.peopleNeeded = "Количество людей от 1 до 100.";
+    }
     if (!TIME_PATTERN.test(time)) next.time = "Формат времени: 18:00–23:00.";
     if (description.length < 40) next.description = "Опишите задачу подробнее — минимум 40 символов.";
 
@@ -124,7 +145,12 @@ export function CreateGigModal({ onClose, onCreate }: CreateGigModalProps) {
         payType: form.payType,
         format: form.format,
         place: form.format === "remote" ? "Удалённо" : place,
-        city: "Москва",
+        area,
+        city: form.city.trim() || "Калининград",
+        peopleNeeded,
+        paymentTerms: form.paymentTerms.trim(),
+        transportConditions: form.transportConditions.trim(),
+        accessConditions: form.accessConditions.trim(),
         dayOffset: form.dayOffset,
         start,
         end,
@@ -142,7 +168,10 @@ export function CreateGigModal({ onClose, onCreate }: CreateGigModalProps) {
       if (error instanceof ApiError) {
         const details = error.details ?? {};
         const fieldErrors: Errors = {};
-        for (const key of ["title", "pay", "place", "description"] as const) {
+        for (const key of [
+          "title", "pay", "place", "area", "city", "peopleNeeded", "paymentTerms",
+          "transportConditions", "accessConditions", "description",
+        ] as const) {
           if (details[key]) fieldErrors[key] = details[key];
         }
         setErrors(fieldErrors);
@@ -278,7 +307,7 @@ export function CreateGigModal({ onClose, onCreate }: CreateGigModalProps) {
 
           <div>
             <label htmlFor="create-place" className="mb-1 block text-xs font-medium text-ink-soft">
-              Локация {form.format === "offline" ? <span className="text-danger">*</span> : null}
+              Район / место {form.format === "offline" ? <span className="text-danger">*</span> : null}
             </label>
             <input
               id="create-place"
@@ -288,7 +317,7 @@ export function CreateGigModal({ onClose, onCreate }: CreateGigModalProps) {
                 patch({ place: event.target.value });
                 clearError("place");
               }}
-              placeholder="Хамовники, Москва"
+              placeholder="Центральный район, Светлогорск"
               aria-invalid={errors.place ? "true" : undefined}
               aria-describedby={errors.place ? "create-place-error" : undefined}
               className={`${fieldClass(Boolean(errors.place))} disabled:cursor-not-allowed disabled:bg-sunken disabled:text-muted`}
@@ -296,6 +325,107 @@ export function CreateGigModal({ onClose, onCreate }: CreateGigModalProps) {
             {errors.place ? <ErrorText id="create-place-error">{errors.place}</ErrorText> : null}
           </div>
         </div>
+
+        <div className="grid gap-4 sm:grid-cols-3">
+          <div>
+            <label htmlFor="create-area" className="mb-1 block text-xs font-medium text-ink-soft">
+              Направление / область
+            </label>
+            <input
+              id="create-area"
+              value={form.area}
+              onChange={(event) => {
+                patch({ area: event.target.value });
+                clearError("area");
+              }}
+              placeholder="Калининградская область"
+              className={fieldClass(Boolean(errors.area))}
+            />
+            {errors.area ? <ErrorText id="create-area-error">{errors.area}</ErrorText> : null}
+          </div>
+          <div>
+            <label htmlFor="create-city" className="mb-1 block text-xs font-medium text-ink-soft">
+              Город
+            </label>
+            <input
+              id="create-city"
+              value={form.city}
+              onChange={(event) => {
+                patch({ city: event.target.value });
+                clearError("city");
+              }}
+              placeholder="Калининград"
+              className={fieldClass(Boolean(errors.city))}
+            />
+            {errors.city ? <ErrorText id="create-city-error">{errors.city}</ErrorText> : null}
+          </div>
+          <div>
+            <label htmlFor="create-people" className="mb-1 block text-xs font-medium text-ink-soft">
+              Сколько человек
+            </label>
+            <input
+              id="create-people"
+              type="number"
+              min="1"
+              max="100"
+              value={form.peopleNeeded}
+              onChange={(event) => {
+                patch({ peopleNeeded: event.target.value });
+                clearError("peopleNeeded");
+              }}
+              aria-invalid={errors.peopleNeeded ? "true" : undefined}
+              className={`${fieldClass(Boolean(errors.peopleNeeded))} tnum`}
+            />
+            {errors.peopleNeeded ? <ErrorText id="create-people-error">{errors.peopleNeeded}</ErrorText> : null}
+          </div>
+        </div>
+
+        {form.format === "offline" ? (
+          <div className="grid gap-3 sm:grid-cols-3">
+            <div>
+              <label htmlFor="create-payment-terms" className="mb-1 block text-xs font-medium text-ink-soft">
+                Условия оплаты
+              </label>
+              <textarea
+                id="create-payment-terms"
+                rows={2}
+                maxLength={300}
+                value={form.paymentTerms}
+                onChange={(event) => patch({ paymentTerms: event.target.value })}
+                placeholder="Наличные после смены"
+                className="w-full rounded-tile border border-line bg-surface px-3 py-2 text-sm text-ink placeholder:text-muted/80 focus:border-accent focus:outline-none"
+              />
+            </div>
+            <div>
+              <label htmlFor="create-transport" className="mb-1 block text-xs font-medium text-ink-soft">
+                Транспорт
+              </label>
+              <textarea
+                id="create-transport"
+                rows={2}
+                maxLength={300}
+                value={form.transportConditions}
+                onChange={(event) => patch({ transportConditions: event.target.value })}
+                placeholder="Доставка от вокзала"
+                className="w-full rounded-tile border border-line bg-surface px-3 py-2 text-sm text-ink placeholder:text-muted/80 focus:border-accent focus:outline-none"
+              />
+            </div>
+            <div>
+              <label htmlFor="create-access" className="mb-1 block text-xs font-medium text-ink-soft">
+                Доступ / пропуск
+              </label>
+              <textarea
+                id="create-access"
+                rows={2}
+                maxLength={300}
+                value={form.accessConditions}
+                onChange={(event) => patch({ accessConditions: event.target.value })}
+                placeholder="Документ для КПП, пропуск оформим"
+                className="w-full rounded-tile border border-line bg-surface px-3 py-2 text-sm text-ink placeholder:text-muted/80 focus:border-accent focus:outline-none"
+              />
+            </div>
+          </div>
+        ) : null}
 
         <div className="grid gap-4 sm:grid-cols-2">
           <div>

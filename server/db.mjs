@@ -83,6 +83,16 @@ const MIGRATIONS = [
       CREATE INDEX payouts_gig ON payouts(gig_id);
     `,
   },
+  {
+    id: "002_gig_details",
+    sql: `
+      ALTER TABLE gigs ADD COLUMN area TEXT NOT NULL DEFAULT '';
+      ALTER TABLE gigs ADD COLUMN people_needed INTEGER NOT NULL DEFAULT 1;
+      ALTER TABLE gigs ADD COLUMN payment_terms TEXT NOT NULL DEFAULT '';
+      ALTER TABLE gigs ADD COLUMN transport_conditions TEXT NOT NULL DEFAULT '';
+      ALTER TABLE gigs ADD COLUMN access_conditions TEXT NOT NULL DEFAULT '';
+    `,
+  },
 ];
 
 /** Открывает базу (файл или :memory:) и применяет миграции один раз. */

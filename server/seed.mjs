@@ -627,6 +627,11 @@ export function seedDemoData(db) {
       );
       for (const login of entry.workers) {
         const workerId = workerIds.get(login);
+        const shiftEnd = new Date(
+          new Date(startsAtFor(entry.dayOffset, entry.start)).getTime() + entry.hours * 60 * 60 * 1000,
+        );
+        const markedPaidAt = new Date(shiftEnd.getTime() + 60 * 60 * 1000).toISOString();
+        const workerConfirmedAt = new Date(shiftEnd.getTime() + 2 * 60 * 60 * 1000).toISOString();
         db.prepare(
           `INSERT INTO applications (gig_id, worker_id, message, status, created_at)
            VALUES (?, ?, '', 'hired', ?)`,
@@ -640,8 +645,8 @@ export function seedDemoData(db) {
           employerId,
           workerId,
           entry.pay,
-          daysAgo(Math.abs(entry.dayOffset) + 1),
-          daysAgo(Math.abs(entry.dayOffset)),
+          markedPaidAt,
+          workerConfirmedAt,
         );
       }
     }

@@ -295,6 +295,26 @@ export default function App() {
     }
   }
 
+  async function handleClaimPayout(gigId: string, workerId: number) {
+    try {
+      await api.claimPayout(gigId, workerId);
+      await loadProfile();
+      showToast("Смена отмечена выполненной и выплаченной — ждём подтверждения исполнителя");
+    } catch (error) {
+      showToast(describeError(error), "error");
+    }
+  }
+
+  async function handleConfirmPayout(gigId: string) {
+    try {
+      await api.confirmPayout(gigId);
+      await loadProfile();
+      showToast("Получение выплаты подтверждено");
+    } catch (error) {
+      showToast(describeError(error), "error");
+    }
+  }
+
   async function handleCreate(input: CreateGigInput) {
     const { gig } = await api.createGig(input);
     setGigs((prev) => [gig, ...prev]);
@@ -582,6 +602,8 @@ export default function App() {
                     if (gig) openGig(gig);
                   }}
                   onWithdraw={(gigId) => void handleWithdraw(gigId)}
+                  onClaimPayout={(gigId, workerId) => void handleClaimPayout(gigId, workerId)}
+                  onConfirmPayout={(gigId) => void handleConfirmPayout(gigId)}
                   onDeleteGig={(gigId) => void handleDeleteGig(gigId)}
                   onCreate={openCreate}
                   onRetry={() => void loadProfile()}

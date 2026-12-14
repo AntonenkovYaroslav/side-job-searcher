@@ -21,9 +21,14 @@ export interface Employer {
   verified: boolean;
   /** Сколько уникальных исполнителей получили подтверждённую выплату. */
   confirmedPayouts: number;
+  uniqueWorkersCount?: number;
   /** Сколько задач работодателя закрыто. */
   closedGigs: number;
   isNewAccount: boolean;
+  repeatedPayouts?: number;
+  quickPayouts?: number;
+  selfPayouts?: number;
+  reputationWarning?: boolean;
   createdAt: string;
 }
 
@@ -48,7 +53,12 @@ export interface Gig {
   payType: PayType;
   format: WorkFormat;
   place: string;
+  area: string;
   city: string;
+  peopleNeeded: number;
+  paymentTerms: string;
+  transportConditions: string;
+  accessConditions: string;
   dayOffset: number;
   start: string;
   end: string;
@@ -76,7 +86,9 @@ export interface Payout {
   id: number;
   amount: number;
   status: PayoutStatus;
+  claimedAt: string | null;
   confirmedAt: string | null;
+  tooFast: boolean;
 }
 
 /** Подработка в профиле: карточка компактнее полной. */
@@ -88,7 +100,12 @@ export interface ProfileGig {
   payType: PayType;
   format: WorkFormat;
   place: string;
+  area: string;
   city: string;
+  peopleNeeded: number;
+  paymentTerms: string;
+  transportConditions: string;
+  accessConditions: string;
   dayOffset: number;
   start: string;
   end: string;

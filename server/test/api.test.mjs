@@ -44,7 +44,12 @@ function gigPayload(overrides = {}) {
     payType: "task",
     format: "offline",
     place: "Красная Пресня",
+    area: "Калининградская область",
     city: "Москва",
+    peopleNeeded: 2,
+    paymentTerms: "Оплата после смены",
+    transportConditions: "Доставка от вокзала",
+    accessConditions: "Нужен паспорт для пропуска",
     dayOffset: 2,
     start: "10:00",
     end: "14:00",
@@ -248,6 +253,9 @@ test("публикация: доступна любому вошедшему, в
     assert.equal(stored.pay_amount, 1800);
     assert.equal(stored.auto_close_on_reply, 0);
     assert.deepEqual(JSON.parse(stored.tags), ["Разовые задачи", "Без опыта"]);
+    assert.equal(stored.area, "Калининградская область");
+    assert.equal(stored.people_needed, 2);
+    assert.equal(stored.transport_conditions, "Доставка от вокзала");
 
     const feed = await request("GET", "/api/gigs?limit=100", { token: employer.token });
     assert.ok(feed.body.gigs.some((gig) => gig.id === created.body.gig.id));
@@ -331,6 +339,131 @@ test("профиль соискателя: отклики, гиг и выпла�
 
     const anonymous = await request("GET", "/api/profile");
     assert.equal(anonymous.status, 401);
+  } finally {
+    await close();
+  }
+});
+
+test("двухстороннее подтверждение выплаты и фильтрация слишком ранней отметки", async () => {
+  const { request, close, db } = await startServer();
+  try {
+    const employer = await login(request, "employer@demo.ru");
+    const seeker = await login(request, "seeker@demo.ru");
+    const created = await request("POST", "/api/gigs", {
+      token: employer.token,
+      body: gigPayload({ title: "Тестовая оплачиваемая смена", autoCloseOnReply: true }),
+    });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    const gigId = created.body.gig.id;
+    const baselineWorkers = created.body.gig.employer.uniqueWorkersCount;
+
+    const selfPayout = await request("POST", `/api/gigs/${gigId}/payout`, {
+      token: employer.token,
+      body: { workerId: employer.user.id },
+    });
+    assert.equal(selfPayout.status, 400);
+    assert.equal(selfPayout.body.error.code, "self_payout");
+
+    const applied = await request("POST", `/api/gigs/${gigId}/apply`, { token: seeker.token });
+    assert.equal(applied.status, 201);
+
+    const wrongRole = await request("POST", `/api/gigs/${gigId}/payout`, {
+      token: seeker.token,
+      body: { workerId: seeker.user.id },
+    });
+    assert.equal(wrongRole.status, 403);
+
+    db.prepare("UPDATE gigs SET starts_at = ?, hours = 4 WHERE id = ?").run(
+      new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+      gigId,
+    );
+    const marked = await request("POST", `/api/gigs/${gigId}/payout`, {
+      token: employer.token,
+      body: { workerId: seeker.user.id },
+    });
+    assert.equal(marked.status, 201, JSON.stringify(marked.body));
+    assert.equal(marked.body.payout.status, "claimed_by_employer");
+    assert.equal(marked.body.payout.amount, created.body.gig.pay);
+
+    const duplicate = await request("POST", `/api/gigs/${gigId}/payout`, {
+      token: employer.token,
+      body: { workerId: seeker.user.id },
+    });
+    assert.equal(duplicate.status, 409);
+    assert.equal(duplicate.body.error.code, "payout_already_claimed");
+
+    const employerBeforeConfirmation = await request("GET", "/api/gigs?limit=100");
+    const listed = employerBeforeConfirmation.body.gigs.find((gig) => gig.id === gigId);
+    assert.equal(listed.employer.quickPayouts, 1);
+    assert.equal(listed.employer.uniqueWorkersCount, baselineWorkers);
+    assert.equal(listed.employer.reputationWarning, true);
+
+    const workerProfile = await request("GET", "/api/profile", { token: seeker.token });
+    const application = workerProfile.body.applications.find((item) => item.gig.id === gigId);
+    assert.equal(application.payout.status, "claimed_by_employer");
+    assert.equal(application.payout.tooFast, true);
+
+    const forbiddenConfirmation = await request("POST", `/api/gigs/${gigId}/payout/confirm`, {
+      token: employer.token,
+    });
+    assert.equal(forbiddenConfirmation.status, 403);
+
+    const confirmed = await request("POST", `/api/gigs/${gigId}/payout/confirm`, { token: seeker.token });
+    assert.equal(confirmed.status, 200);
+    assert.equal(confirmed.body.payout.status, "confirmed_by_worker");
+    assert.equal(confirmed.body.payout.tooFast, true);
+
+    const confirmedAgain = await request("POST", `/api/gigs/${gigId}/payout/confirm`, { token: seeker.token });
+    assert.equal(confirmedAgain.status, 409);
+    assert.equal(confirmedAgain.body.error.code, "payout_already_confirmed");
+  } finally {
+    await close();
+  }
+});
+
+test("репутация считает уникальных исполнителей и помечает повторные закрытия", async () => {
+  const { request, close, db } = await startServer();
+  try {
+    const employer = await login(request, "employer@demo.ru");
+    const seeker = await login(request, "seeker@demo.ru");
+    const initialGig = await request("POST", "/api/gigs", {
+      token: employer.token,
+      body: gigPayload({ title: "Историческая смена первая", autoCloseOnReply: true }),
+    });
+    const baseline = initialGig.body.gig.employer;
+    const createdIds = [];
+
+    for (const title of ["Историческая смена первая", "Историческая смена вторая"]) {
+      const created = title === "Историческая смена первая"
+        ? initialGig
+        : await request("POST", "/api/gigs", {
+            token: employer.token,
+            body: gigPayload({ title, autoCloseOnReply: true }),
+          });
+      assert.equal(created.status, 201, JSON.stringify(created.body));
+      const gigId = created.body.gig.id;
+      createdIds.push(gigId);
+      const applied = await request("POST", `/api/gigs/${gigId}/apply`, { token: seeker.token });
+      assert.equal(applied.status, 201);
+      db.prepare("UPDATE gigs SET starts_at = ?, hours = 1 WHERE id = ?").run(
+        new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString(),
+        gigId,
+      );
+      const marked = await request("POST", `/api/gigs/${gigId}/payout`, {
+        token: employer.token,
+        body: { workerId: seeker.user.id },
+      });
+      assert.equal(marked.status, 201, JSON.stringify(marked.body));
+      const confirmed = await request("POST", `/api/gigs/${gigId}/payout/confirm`, { token: seeker.token });
+      assert.equal(confirmed.status, 200, JSON.stringify(confirmed.body));
+      assert.equal(confirmed.body.payout.tooFast, false);
+    }
+
+    const feed = await request("GET", "/api/gigs?limit=100");
+    const employerStats = feed.body.gigs.find((gig) => createdIds.includes(gig.id)).employer;
+    assert.equal(employerStats.uniqueWorkersCount, baseline.uniqueWorkersCount + 1);
+    assert.equal(employerStats.confirmedPayouts, baseline.confirmedPayouts + 1);
+    assert.ok(employerStats.repeatedPayouts >= baseline.repeatedPayouts + 1);
   } finally {
     await close();
   }

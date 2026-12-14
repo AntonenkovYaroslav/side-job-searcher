@@ -9,6 +9,8 @@ type ProfileViewProps = {
   error: string | null;
   onOpenGig: (id: string) => void;
   onWithdraw: (id: string) => void;
+  onClaimPayout: (gigId: string, workerId: number) => void;
+  onConfirmPayout: (gigId: string) => void;
   onDeleteGig: (id: string) => void;
   onCreate: () => void;
   onRetry: () => void;
@@ -56,6 +58,8 @@ export function ProfileView({
   error,
   onOpenGig,
   onWithdraw,
+  onClaimPayout,
+  onConfirmPayout,
   onDeleteGig,
   onCreate,
   onRetry,
@@ -243,13 +247,26 @@ export function ProfileView({
                             <p className="mt-1 text-sm leading-relaxed text-ink-soft">{application.message}</p>
                           ) : null}
                           {application.payout ? (
-                            <p className="mt-1 inline-flex items-center gap-1 text-2xs font-semibold text-ok">
-                              <CheckIcon size={12} />
-                              {application.payout.status === "confirmed_by_worker"
-                                ? `Выплата подтверждена · ${formatMoney(application.payout.amount)} ₽`
-                                : `Выплата отмечена · ${formatMoney(application.payout.amount)} ₽`}
-                            </p>
-                          ) : null}
+                            <div className="mt-1">
+                              <p className={`inline-flex items-center gap-1 text-2xs font-semibold ${
+                                application.payout.tooFast ? "text-warn" : "text-ok"
+                              }`}>
+                                <CheckIcon size={12} />
+                                {application.payout.status === "confirmed_by_worker"
+                                  ? `Выплата подтверждена · ${formatMoney(application.payout.amount)} ₽`
+                                  : `Выплата отмечена · ${formatMoney(application.payout.amount)} ₽`}
+                                {application.payout.tooFast ? " · отметка до конца смены" : ""}
+                              </p>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => onClaimPayout(gig.id, application.worker.id)}
+                              className="mt-2 inline-flex h-8 items-center rounded-tile border border-line bg-surface px-2.5 text-xs font-medium text-ink-soft hover:border-accent hover:text-accent"
+                            >
+                              Отметить смену выполненной и выплаченной
+                            </button>
+                          )}
                         </li>
                       ))}
                     </ul>
@@ -311,12 +328,28 @@ export function ProfileView({
 
                 <div className="mt-3 flex flex-col gap-2 border-t border-line pt-3 sm:flex-row sm:items-center sm:justify-between">
                   {application.payout ? (
-                    <p className="inline-flex items-center gap-1 text-xs font-semibold text-ok">
-                      <CheckIcon size={14} />
-                      {application.payout.status === "confirmed_by_worker"
-                        ? `Выплата подтверждена · ${formatMoney(application.payout.amount)} ₽`
-                        : `Работодатель отметил оплату · ${formatMoney(application.payout.amount)} ₽`}
-                    </p>
+                    <div className="space-y-1">
+                      <p className={`inline-flex items-center gap-1 text-xs font-semibold ${
+                        application.payout.tooFast ? "text-warn" : "text-ok"
+                      }`}>
+                        <CheckIcon size={14} />
+                        {application.payout.status === "confirmed_by_worker"
+                          ? `Выплата подтверждена · ${formatMoney(application.payout.amount)} ₽`
+                          : `Работодатель отметил оплату · ${formatMoney(application.payout.amount)} ₽`}
+                      </p>
+                      {application.payout.tooFast ? (
+                        <p className="text-xs text-warn">Работодатель отметил выплату до окончания расписанной смены.</p>
+                      ) : null}
+                      {application.payout.status === "claimed_by_employer" ? (
+                        <button
+                          type="button"
+                          onClick={() => onConfirmPayout(application.gig.id)}
+                          className="inline-flex h-9 items-center rounded-tile bg-accent px-3 text-xs font-semibold text-white hover:bg-accent-hover"
+                        >
+                          Подтвердить получение оплаты
+                        </button>
+                      ) : null}
+                    </div>
                   ) : (
                     <p className="text-xs text-muted">
                       {application.gig.closed ? "Набор закрыт" : "Ждём ответа работодателя"}

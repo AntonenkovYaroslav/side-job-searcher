@@ -1,4 +1,4 @@
-import type { Gig, Profile, PayType, Role, User, WorkFormat } from "../types";
+import type { Gig, Payout, Profile, PayType, Role, User, WorkFormat } from "../types";
 
 export class ApiError extends Error {
   status: number;
@@ -213,7 +213,12 @@ export interface CreateGigInput {
   payType: PayType;
   format: WorkFormat;
   place: string;
+  area?: string;
   city?: string;
+  peopleNeeded?: number;
+  paymentTerms?: string;
+  transportConditions?: string;
+  accessConditions?: string;
   dayOffset: number;
   start: string;
   end: string;
@@ -306,5 +311,16 @@ export const api = {
 
   profile(): Promise<Profile> {
     return request<Profile>("/profile");
+  },
+
+  claimPayout(gigId: string, workerId: number): Promise<{ payout: Payout }> {
+    return request(`/gigs/${encodeURIComponent(gigId)}/payout`, {
+      method: "POST",
+      body: JSON.stringify({ workerId }),
+    });
+  },
+
+  confirmPayout(gigId: string): Promise<{ payout: Payout }> {
+    return request(`/gigs/${encodeURIComponent(gigId)}/payout/confirm`, { method: "POST" });
   },
 };
