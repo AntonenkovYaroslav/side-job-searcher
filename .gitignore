@@ -3,3 +3,5 @@ server/data.db-wal
 server/data.db-shm
 node_modules/
 *.tsbuildinfo
+*.tsbuildinfo
+tsconfig.tsbuildinfo
